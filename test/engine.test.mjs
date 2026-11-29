@@ -98,13 +98,15 @@ test('resident policy text stays inside the published token ceiling', () => {
   const expanded = budgetReport();
   assert.ok(expanded.policyChars <= 600, String(expanded.policyChars));
   assert.ok(estimateTokens(buildPolicy()) <= 480, String(estimateTokens(buildPolicy())));
-  assert.ok(expanded.approximateResidentTokens < 1500, String(expanded.approximateResidentTokens));
+  // Raised from 1500 in 0.4.4 line: strong_context gained the documented
+  // brandIntent/allowBrandColors parameters (~50 chars of schema).
+  assert.ok(expanded.approximateResidentTokens <= 1520, String(expanded.approximateResidentTokens));
   assert.ok(budgetReport({ toolSet: 'compact' }).approximateResidentTokens < 850);
   const desktop = budgetReport({ desktopTool: true });
   assert.ok(desktop.policyChars <= 650, String(desktop.policyChars));
-  assert.ok(desktop.approximateResidentTokens < 2050, String(desktop.approximateResidentTokens));
+  assert.ok(desktop.approximateResidentTokens < 2100, String(desktop.approximateResidentTokens));
   const combined = budgetReport({ desktopTool: true, shellTool: true });
-  assert.ok(combined.approximateResidentTokens < 2400, String(combined.approximateResidentTokens));
+  assert.ok(combined.approximateResidentTokens < 2450, String(combined.approximateResidentTokens));
 });
 
 test('fresh config snapshots update budgets and profile limits without retaining stale defaults', () => {

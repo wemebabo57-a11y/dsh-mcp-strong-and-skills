@@ -79,6 +79,8 @@ export const BASE_TOOLS = Object.freeze([
       scope: { type: 'string', enum: ['unstaged', 'staged', 'all'] },
       start: { type: 'integer', minimum: 1, maximum: 1000000 },
       limit: { type: 'integer', minimum: 1, maximum: 200, description: '默认 80/200，最多 200' },
+      brandIntent: { type: 'string', maxLength: 300, description: '品牌视觉方向' },
+      allowBrandColors: { type: 'boolean', description: '允许品牌配色通过 style 检查' },
     }, required: ['action'], additionalProperties: false } },
 ]);
 

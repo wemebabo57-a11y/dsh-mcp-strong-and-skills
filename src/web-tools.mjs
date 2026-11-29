@@ -10,13 +10,22 @@ const MAX_BYTES = 2 * 1024 * 1024;
 const CACHE_TTL = 10 * 60 * 1000;
 const CACHE_LIMIT = 10;
 const CACHE_ROOTS = 32;
+// How many recent searches keep their r1..rN aliases resolvable per root. The
+// newest search always wins; older rows are only a fallback while inside TTL.
+// Two concurrent sessions sharing one root can still see each other's aliases
+// — that ambiguity is inherent to a per-root cache and accepted by design.
+const ALIAS_HISTORY = 4;
 // Open results are far larger than search rows, so they get their own byte-bounded
 // LRU instead of sharing the per-root search maps: at most OPEN_CACHE_LIMIT pages and
 // never more than OPEN_CACHE_BYTES of decoded text held in memory.
 const OPEN_CACHE_LIMIT = 20;
 const OPEN_CACHE_BYTES = 16 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
-const TRACKING = /^(utm_|fbclid$|gclid$|spm$|ref$|source$)/i;
+// utm_*, fbclid, gclid and spm are pure ad-tracking parameters. ref/source look
+// similar, but real sites use them to select content (?source=a vs ?source=b
+// render different pages), so they must survive canonicalization or the open
+// cache would serve one page's body for another.
+const TRACKING = /^(utm_|fbclid$|gclid$|spm$)/i;
 
 // Network budgets. `open` keeps the historical 15s per request chain. Search engines
 // run concurrently, so each engine gets a shorter cap while the whole search keeps a
@@ -125,7 +134,7 @@ function rootEntry(root, create = false) {
   let entry = cache.get(key);
   if (!entry && !create) return null;
   if (!entry) {
-    entry = { at: Date.now(), searches: new Map(), latest: new Map(), latestAt: 0 };
+    entry = { at: Date.now(), searches: new Map(), recent: [], latestAt: 0 };
     cache.set(key, entry);
   }
   entry.at = Date.now();
@@ -154,7 +163,9 @@ function rememberSearch(root, query, results) {
   const entry = rootEntry(root, true);
   const now = Date.now();
   entry.searches.set(searchCacheKey(query), { at: now, results });
-  entry.latest = new Map(results.map(item => [item.id, item]));
+  // Keep the last few searches so an alias from an older search still resolves
+  // while its row is inside CACHE_TTL; the newest row keeps winning.
+  entry.recent = [{ at: now, results }, ...entry.recent.filter(item => item.results !== results)].slice(0, ALIAS_HISTORY);
   entry.latestAt = now;
   for (const [key, value] of entry.searches) if (now - value.at > CACHE_TTL) entry.searches.delete(key);
   while (entry.searches.size > CACHE_LIMIT) entry.searches.delete(entry.searches.keys().next().value);
@@ -217,8 +228,17 @@ function rememberOpen(url, allowPrivate, page) {
 
 function findByAlias(root, alias) {
   const entry = rootEntry(root);
-  if (!entry || Date.now() - entry.latestAt > CACHE_TTL) return null;
-  return entry.latest.get(alias) ?? null;
+  if (!entry) return null;
+  const now = Date.now();
+  let expired = false;
+  // Newest search first, then fall back to older rows still inside TTL.
+  for (const item of entry.recent) {
+    if (now - item.at > CACHE_TTL) { expired = true; continue; }
+    const hit = item.results.find(result => result.id === alias);
+    if (hit) return hit;
+  }
+  // Distinguishes "never searched" from "searched but the cache expired".
+  return expired ? { expired: true } : null;
 }
 
 export function clearWebCache() {
@@ -246,7 +266,9 @@ export function decodeEntities(value) {
 }
 
 function stripTags(html) {
-  return decodeEntities(String(html).replace(/<[^>]*>/g, ' ')).replace(/&[a-zA-Z]+;/g, ' ').replace(/\s+/g, ' ').trim();
+  // HTML5: "<" only starts a tag before a letter, "/", "!" or "?", so a bare
+  // "5 < 10 > 3" in body text survives instead of being eaten as a tag.
+  return decodeEntities(String(html).replace(/<(?=[a-zA-Z!/?])[^>]*>/g, ' ')).replace(/&[a-zA-Z]+;/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function absolute(href, base) {
@@ -365,6 +387,11 @@ async function request(url, { method = 'GET', body = null, signal, allowPrivate 
       const location = response.headers.get('location');
       if (!location) throw new WorkspaceError('WEB_HTTP_FAILED', '重定向缺少 Location：' + current);
       const next = new URL(location, current);
+      if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+        // http.request would die with ERR_INVALID_PROTOCOL (file:) or happily
+        // read a local path; block every non-web scheme at the redirect hop.
+        throw new WorkspaceError('WEB_BLOCKED_URL', '重定向到了不支持的协议：' + next.protocol);
+      }
       if (response.status === 303 || ((response.status === 301 || response.status === 302) && currentMethod !== 'GET')) {
         currentMethod = 'GET';
         currentBody = null;
@@ -428,7 +455,7 @@ function htmlToText(html) {
   const spaced = String(html)
     .replace(/<br\b[^>]*>/gi, '\n')
     .replace(/<\/(?:p|div|section|article|header|footer|main|nav|aside|h[1-6]|li|tr|blockquote|pre|table|ul|ol|dl|dt|dd|figure|figcaption|form|fieldset)\s*>/gi, '\n\n');
-  return decodeEntities(spaced.replace(/<[^>]*>/g, ' '))
+  return decodeEntities(spaced.replace(/<(?=[a-zA-Z!/?])[^>]*>/g, ' '))
     .replace(/&[a-zA-Z]+;/g, ' ')
     .replace(/\u00a0/g, ' ')
     .replace(/[ \t\f\v]+/g, ' ')
@@ -642,6 +669,19 @@ export function extractPage(html, base) {
     const key = (attrValue(attrs, 'name') || attrValue(attrs, 'property')).toLowerCase();
     if (metaKeys.has(key)) { description = attrValue(attrs, 'content'); if (description) break; }
   }
+  // HTML5 <base href> rewrites the base URL for every relative link on the
+  // page. Only the first <base href> counts; an invalid or non-http(s) value
+  // is ignored and the document URL stays the fallback.
+  let linkBase = base;
+  for (const match of html.matchAll(/<base\b([^>]*)>/gi)) {
+    const href = attrValue(match[1], 'href');
+    if (!href) continue;
+    try {
+      const resolved = new URL(href, base);
+      if (resolved.protocol === 'http:' || resolved.protocol === 'https:') linkBase = resolved.toString();
+    } catch { /* keep the document URL */ }
+    break;
+  }
   // An unclosed <script>/<style>/<noscript>/<svg> used to leak its contents into
   // the extracted text because only paired tags were stripped. Strip from the
   // opening tag to its closing tag, or to the end of the document.
@@ -654,7 +694,7 @@ export function extractPage(html, base) {
   const text = htmlToText(cleaned);
   const links = [];
   for (const match of cleaned.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
-    const url = absolute(attrValue(match[1], 'href'), base);
+    const url = absolute(attrValue(match[1], 'href'), linkBase);
     const label = stripTags(match[2]);
     if (!url || !label || label.length > 120) continue;
     if (links.some(item => item.url === url)) continue;
@@ -718,9 +758,13 @@ export async function runWebTool(args = {}, { signal, root = '', config = {} } =
     return { action, query: args.query, results, hint: '挑一条用 action=open, target=r几；也可以直接给网址。' };
   }
   if (action === 'open') {
-    const alias = /^r\d+$/.test(String(args.target ?? '').trim()) ? findByAlias(root, String(args.target).trim()) : null;
-    if (/^r\d+$/.test(String(args.target ?? '').trim()) && !alias) {
-      throw new WorkspaceError('WEB_UNKNOWN_ALIAS', '找不到结果 ' + args.target + '，请先 search 或直接给出完整网址。');
+    const aliasId = /^r\d+$/.test(String(args.target ?? '').trim()) ? String(args.target).trim() : '';
+    const alias = aliasId ? findByAlias(root, aliasId) : null;
+    if (aliasId && !alias) {
+      throw new WorkspaceError('WEB_UNKNOWN_ALIAS', '找不到结果 ' + aliasId + '，请先 search 或直接给出完整网址。');
+    }
+    if (aliasId && alias.expired) {
+      throw new WorkspaceError('WEB_ALIAS_EXPIRED', '搜索结果已过期（缓存 10 分钟），请重新搜索。');
     }
     const page = await open(alias ? alias.url : args.target, Math.min(Math.max(Number(args.maxChars ?? 4000) || 4000, 500), 20000), signal, allowPrivate);
     return { action, ...page, hint: '需要更多正文时加大 maxChars。' };

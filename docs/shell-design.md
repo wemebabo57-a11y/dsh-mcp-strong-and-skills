@@ -135,7 +135,7 @@ Semantics that must match bash 5.2:
 - pipeline stages run in subshell scopes; `pipefail` returns the rightmost failure.
 - `local` sees the caller's value until assigned.
 - `cd` updates `PWD`/`OLDPWD`; `cd -` prints the new PWD.
-- exit status 127 for unknown command with `builtin-shell: foo: command not found`.
+- exit status 127 for unknown command with `foo: command not found`.
 
 ## Implementation status (2026-11-12)
 
@@ -160,11 +160,32 @@ In 0.4.4, `find -exec ... {} \;` evaluates the command for each matching path an
 external programs rather than launching them without enforcement. `-execdir`,
 `-ok` and `-okdir` are unsupported.
 
+Explicitly rejected (clear diagnostics, not silent degradation):
+
+- job control `&` is rejected by the adapter;
+- `select` loops and `coproc` are rejected by the parser with a syntax error
+  (exit status 2), e.g. `内置 Bash: 语法错误：暂不支持 select 循环`.
+
+Output caps: the per-run capture sinks keep a head+tail window. When an external
+command keeps producing past the cap, the interpreter kills the process tree and
+reports exit status 143 with a stderr note (`输出超过上限，进程已被终止`) instead
+of returning success; `truncated: true` flags it in the result.
+
+Regex safety: `grep`/`sed`/`awk` and `[[ =~ ]]` pre-screen patterns with
+`src/shell/regex-safety.mjs`. Catastrophic shapes are rejected before execution:
+a quantified group whose body already contains a quantifier (`(a+)+`), or an
+alternation where one branch is a prefix of another (`(a|aa)+` under a trailing
+quantifier). `grep` prints `grep: Invalid regular expression` and exits 2;
+`[[ =~ ]]` prints `正则被安全策略拒绝` to stderr and the comparison is false.
+Matching itself runs on the synchronous V8 RegExp engine, so the run deadline
+cannot preempt a pattern that was allowed; an allowed but pathological pattern
+can still occupy the run until it finishes.
+
 Known gaps, intentionally outside the current contract:
 
 - process substitution (`<(...)`, `>(...)`), so `done < <(cmd)` is a syntax error;
 - associative arrays (`declare -A`), `${var@Q}`/`${var@E}` style transformations, `${!prefix*}`;
-- job control (`&` is rejected by the adapter), `select`, `coproc`, `wait -n`, `read -t/-u`;
+- job control `wait -n` and the `read -t/-u` flags;
 - extglob patterns and a few GNU long-tail flags;
 - `sed` lacks `s///e` and case-conversion escapes; `awk` omits gawk-only extensions;
 - `.bashrc`/`.profile` are not loaded and aliases are off unless `shopt -s expand_aliases`.

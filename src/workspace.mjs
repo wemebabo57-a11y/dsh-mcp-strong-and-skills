@@ -262,6 +262,7 @@ export class Workspace {
         let current;
         try { current = await fs.lstat(cursor); } catch (error) {
           if (allowMissing && error.code === 'ENOENT') return { absolute: target, relative, stat: null };
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new WorkspaceError('FILE_NOT_FOUND', `Path not found: ${prefix || relative}`);
           throw error;
         }
         if (current.isSymbolicLink()) throw new WorkspaceError('DISALLOWED_SYMLINK', 'Symbolic links and junctions are excluded.');
@@ -520,14 +521,18 @@ export class Workspace {
       if (content !== null) {
         const lines = content.split(/\r?\n/);
         result.totalLines = lines.length;
-        for (let index = start - 1; index < Math.min(lines.length, start - 1 + limit); index++) {
-          result.lines.push({ line: index + 1, text: clip(lines[index], 1200) });
-          if (lines[index].length > 1200) truncated = true;
+        if (start > lines.length) {
+          result.hint = `start ${start} is beyond the end of the file (${lines.length} line${lines.length === 1 ? '' : 's'}); nothing was returned.`;
+        } else {
+          for (let index = start - 1; index < Math.min(lines.length, start - 1 + limit); index++) {
+            result.lines.push({ line: index + 1, text: clip(lines[index], 1200) });
+            if (lines[index].length > 1200) truncated = true;
+          }
+          truncated ||= start - 1 + limit < lines.length;
         }
-        truncated ||= start - 1 + limit < lines.length;
       }
     } else {
-      if (args.action === 'search' && (typeof args.query !== 'string' || !args.query || args.query.length > 1000)) {
+      if (args.action === 'search' && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 1000)) {
         throw new WorkspaceError('INVALID_QUERY', 'Search requires a nonempty literal query of at most 1000 characters.');
       }
       if (args.action === 'map') {
@@ -564,7 +569,7 @@ export class Workspace {
       } else {
         const style = args.action === 'style';
         const entries = style ? (result.warnings = []) : (result.matches = []);
-        const query = !style ? String(args.query) : '';
+        const query = !style ? String(args.query).trim() : '';
         const caseSensitive = args.caseSensitive === true;
         const terms = !style && args.mode === 'terms' ? query.trim().split(/\s+/).filter(Boolean) : [];
         const brandIntent = typeof args.brandIntent === 'string' ? clip(args.brandIntent, 300) : this.brandIntent;
@@ -573,7 +578,7 @@ export class Workspace {
         // lowercasing and per-line query normalisation are pure overhead.
         const needle = caseSensitive ? query : query.toLowerCase();
         const loweredTerms = caseSensitive ? terms : terms.map((term) => term.toLowerCase());
-        const literalScan = !style && !terms.length && !/[\r\n]/.test(needle);
+        const literalScan = !style && !terms.length;
         const patterns = [];
         if (!allowBrandColors) patterns.push({ kind: 'generic-palette', regex: /#(?:0f172a|1e293b|172554|1e3a8a|1d4ed8|2563eb|3b82f6|4f46e5|6366f1|7c3aed|8b5cf6)\b|\b(?:bg|from|via|to)-(?:blue|indigo|violet|purple)-(?:[1-9]00|950)\b|\bnavy\b/gi, message: 'Common navy/blue/purple default palette; confirm that this choice fits the requested visual direction.' });
         patterns.push({ kind: 'gradient', regex: /(?:linear|radial|conic)-gradient\s*\(|\bbg-gradient-to-[a-z]+\b|\bbg-linear-to-[a-z]+\b/gi, message: 'Gradient detected; confirm it serves a deliberate visual purpose.' });
@@ -601,34 +606,29 @@ export class Workspace {
             continue;
           }
           if (literalScan) {
-            // Case-insensitive literal search: normalise the whole file once and
-            // map each match back to its line. The length check keeps offsets
-            // exact when a case mapping would change character counts.
-            const lowered = caseSensitive ? content : content.toLowerCase();
-            if (lowered.length === content.length) {
-              let lineStart = 0;
-              let lineNumber = 1;
-              let newline = lowered.indexOf('\n', 0);
-              let position = lowered.indexOf(needle);
+            // Literal search: normalise the whole file once (case folding and
+            // CRLF) and map every match back to its line through a newline
+            // index, so multi-line queries match across line breaks. Snippets
+            // keep the original text; when a case mapping would change
+            // character counts, fall through to the per-line scan below.
+            const crlfText = content.replace(/\r\n/g, '\n');
+            const scanText = caseSensitive ? crlfText : crlfText.toLowerCase();
+            const scanNeedle = needle.replace(/\r\n/g, '\n');
+            if (scanNeedle && scanText.length === crlfText.length) {
+              const lineStarts = [0];
+              for (let nl = scanText.indexOf('\n'); nl !== -1; nl = scanText.indexOf('\n', nl + 1)) lineStarts.push(nl + 1);
+              let lineIndex = 0;
+              let position = scanText.indexOf(scanNeedle);
               while (position !== -1) {
                 abortIfNeeded(signal);
-                while (newline !== -1 && newline < position) {
-                  lineStart = newline + 1;
-                  lineNumber++;
-                  newline = lowered.indexOf('\n', lineStart);
-                }
-                const lineEnd = newline === -1 ? content.length : newline > lineStart && content.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
-                const line = content.slice(lineStart, lineEnd);
-                const column = position - lineStart;
+                while (lineIndex + 1 < lineStarts.length && lineStarts[lineIndex + 1] <= position) lineIndex++;
+                const lineEnd = lineIndex + 1 < lineStarts.length ? lineStarts[lineIndex + 1] - 1 : scanText.length;
+                const column = position - lineStarts[lineIndex];
                 const offset = Math.max(0, column - 200);
-                entries.push({ path: name, line: lineNumber, column: column + 1, text: (offset ? '…' : '') + clip(line.slice(offset), offset ? 699 : 700) });
-                if (offset || line.length > 700) truncated = true;
+                entries.push({ path: name, line: lineIndex + 1, column: column + 1, text: (offset ? '…' : '') + clip(crlfText.slice(lineStarts[lineIndex] + offset, lineEnd), offset ? 699 : 700) });
+                if (offset || lineEnd - lineStarts[lineIndex] > 700) truncated = true;
                 if (entries.length >= limit) { truncated = true; break outer; }
-                if (newline === -1) break;
-                lineStart = newline + 1;
-                lineNumber++;
-                newline = lowered.indexOf('\n', lineStart);
-                position = lowered.indexOf(needle, lineStart);
+                position = scanText.indexOf(scanNeedle, position + scanNeedle.length);
               }
               continue;
             }
@@ -646,6 +646,9 @@ export class Workspace {
             }
             if (entries.length >= limit) { truncated = true; break outer; }
           }
+        }
+        if (style && stats.scannedFiles === 0) {
+          result.note = `${result.note} No scannable style files were found (supported extensions: ${[...STYLE_EXTENSIONS].join(' ')}).`;
         }
       }
     }

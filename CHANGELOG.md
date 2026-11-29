@@ -1,5 +1,20 @@
 # 更新记录
 
+## 0.4.4-1130 — 2026-11-29（补丁线：静默失败修复 + 输出正确性 + 桌面/浏览器健壮性）
+
+包版本：`0.4.4-1130`。工具面、配置字段与默认入口数不变，升级不需要迁移 profile；本版只修正确性与健壮性问题。
+
+- **Shell 正则安全（高）**：regex-safety 补上交替分支重叠启发式，(a|aa)+ 这类灾难性回溯正则（实测 40 字符卡 43 秒、48 字符卡 159 秒，5 秒 deadline 无法中断同步 RegExp）现在在 grep 处直接拒绝并 exit 2，在 [[ =~ ]] 处输出 stderr 警告并返回 false；(a|b)+、(foo|bar)+、(http|https) 等安全形态保持放行。
+- **Shell 退出码（重要）**：输出超过 64 KiB 上限被终止的进程不再把退出码改写成 0，而是返回 143 并输出「输出超过上限，进程已被终止」；select/coproc 从静默降级（command not found、可为 0）改为解析期中文语法错误、exit 2；docs/shell-design.md 与实现对齐（命令未找到前缀、输出上限、正则策略、已知缺口）。
+- **联网解析（中）**：open 缓存键不再把 ref/source 当追踪参数剥掉（?source=a 与 ?source=b 曾命中同一缓存页）；stripTags/htmlToText 只在 < 后跟字母、/、!、? 时当标签，正文里的「5 < 10 > 3」不再丢字；支持第一个 <base href>（仅 http(s)）解析相对链接；重定向到 file:/ftp: 明确抛 WEB_BLOCKED_URL；r1..rN 别名保留最近 4 次搜索并回退（过期时抛 WEB_ALIAS_EXPIRED）。
+- **strong_browse**：close 之后用 open 可重新打开（此前 close 后 closedRoots 永不清理，浏览器会话死锁）；mouse 坐标超出视口时报 INVALID_ARGUMENTS 并提示先滚动，不再静默「点击成功」；snapshot/view 元素超过 40 个时返回 elementsTruncated/elementNote（含总数）。
+- **strong_desktop / MCP**：桌面主机 stderr 按原始字节经 decodeBytes 解码（zh-CN PowerShell 的 GBK 错误信息不再乱码）；DESKTOP_UNAVAILABLE 首次失败自动重建会话重试一次；MCP 截图超过 620 KiB 上限时不再静默丢图，改为返回文字说明并保留像素文件路径。
+- **工作区检索**：search 拒绝纯空白 query（此前三个空格会把缩进当关键词全库匹配）；字面检索统一走「整文件归一化 + 换行索引」，含换行的 query（含 CRLF）可跨行命中（此前多行 query 静默 0 命中）；同一行内的多次出现全部返回（此前每行只报第一处）；命中片段仍取自原文大小写。
+- **工作区 read / 错误**：start 超出文件总行数时返回 hint（含总行数）而不是静默空结果；路径不存在（ENOENT/ENOTDIR）包装为 FILE_NOT_FOUND，错误消息只含工作区相对路径，不再泄漏宿主绝对路径。
+- **strong_context style / schema**：没有任何可扫描样式文件时 note 追加受支持扩展名说明，不再让「0 命中」看起来像「检查过无问题」；brandIntent（≤300 字符）与 allowBrandColors 纳入工具参数 schema（此前工具参数传入被 additionalProperties: false 拒绝，只有设置页配置生效）。
+- **上下文预算**：因 strong_context 新增两个参数，常驻启发式估算默认 1,467 → 1,515，Shell 1,825 → 1,872，桌面 2,024 → 2,072，两者同开 2,382 → 2,429，精简 525 → 573；README、docs/model-strategies.md 与 engine 测试上限同步。
+- **验证**：node --test 502 项全部通过（新增 shell 正则安全矩阵、select/coproc 语法错误、截断退出码、缓存键区分、裸 < 保留、base href、重定向协议、browse close 重开、工作区空白/多行 query、read hint、FILE_NOT_FOUND、style 零文件等回归用例）；node scripts/check.mjs 通过。
+
 ## 0.4.4（正式版：扩展模式、Shell、搜索与截图优化）
 
 包版本：`0.4.4`。默认 6 个入口不变；Shell 与桌面工具仍各为可选的第 7 个入口，两者同时开启为 8 个。本版收尾 0.4.4 预览线的全部修复，移除两个旧工作模式，并新增可组合的扩展模式。

@@ -778,7 +778,9 @@ export async function execNode(node, scope, io) {
       scope.lastStatus = status;
       return status;
     }
-    case 'select': return 1;
+    case 'select':
+      io.error('内置 Bash: 暂不支持 select 循环\n');
+      return 2;
     default:
       io.error('unsupported node: ' + node.k + '\n');
       return 2;
@@ -1376,7 +1378,11 @@ async function runExternal(argv, scope, io, redirection) {
         rejectPromise(new ShellAbort('aborted'));
         return;
       }
-      if (cut) return resolvePromise(0);
+      if (cut) {
+        io.error(argv[0] + ': 输出超过上限，进程已被终止\n');
+        resolvePromise(143);
+        return;
+      }
       resolvePromise(code === null ? 1 : code);
     });
     if (scope.shell && scope.shell.deadline) {
@@ -1413,7 +1419,7 @@ export async function runScript(options) {
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
     shell.mainErr.write(message + '\n');
-    exitCode = /^(syntax error|unexpected EOF)/.test(message) ? 2 : 1;
+    exitCode = /^(syntax error|unexpected EOF)/.test(message) || message.includes('暂不支持') ? 2 : 1;
   }
   if (program) try {
     for (const node of program.body || []) {

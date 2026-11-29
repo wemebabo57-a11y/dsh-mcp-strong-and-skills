@@ -262,7 +262,14 @@ function testBinary(ctx, left, op, right, mode) {
   const a = text(left);
   const b = text(right);
   if (op === '=~') {
-    try { assertSafeRegex(b); return new RegExp(b).test(a); } catch { return false; }
+    try { assertSafeRegex(b); return new RegExp(b).test(a); } catch (error) {
+      const message = error && error.message ? error.message : String(error);
+      if (ctx.io && typeof ctx.io.error === 'function') {
+        if (message.includes('catastrophic')) ctx.io.error('[[: 正则被安全策略拒绝（疑似灾难性回溯）：' + b + '\n');
+        else ctx.io.error('[[: 无效正则表达式：' + message + '\n');
+      }
+      return false;
+    }
   }
   if (op === '=' || op === '==') return mode && mode.pattern ? expand.matchPattern(b, a) : a === b;
   if (op === '!=') return mode && mode.pattern ? !expand.matchPattern(b, a) : a !== b;
@@ -665,7 +672,7 @@ export function createBuiltins(shell) {
     if (tokens.length && tokens[tokens.length - 1] === ']]') tokens = tokens.slice(0, -1);
     try {
       if (!tokens.length) return 1;
-      const result = evalTestExpression(tokens, { fs: scope.fs, scope }, { pattern: true });
+      const result = evalTestExpression(tokens, { fs: scope.fs, scope, io }, { pattern: true });
       return result ? 0 : 1;
     } catch (error) {
       io.error('[[: ' + (error && error.message ? error.message : 'error') + '\n');

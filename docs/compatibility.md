@@ -1,6 +1,16 @@
 # DeepSeek Harness compatibility
 
-Initial contract review on 2026-10-24; updated for 0.4.4 on 2026-11-29, for 0.4.4-preview.2 on 2026-11-24, for 0.4.4-preview.1 on 2026-11-23 and for v0.4.3 on 2026-11-22 against official upstream source and real DSH 0.2.1-rc.3/rc.5 components (rc.3-compatible contracts).
+Initial contract review on 2026-10-24; updated for 0.4.4-1130 on 2026-11-29, for 0.4.4 on 2026-11-29, for 0.4.4-preview.2 on 2026-11-24, for 0.4.4-preview.1 on 2026-11-23 and for v0.4.3 on 2026-11-22 against official upstream source and real DSH 0.2.1-rc.3/rc.5 components (rc.3-compatible contracts).
+
+## 0.4.4-1130 silent-failure fixes — 2026-11-29
+
+Version 0.4.4-1130 is a patch on top of 0.4.4. The tool surface, configuration keys, default entry count and resident policy shape are unchanged, so no profile migration is required.
+
+**Correctness only.** No new tool, setting or CLI flag. The patch fixes silent failures: the regex safety gate now rejects alternating-branch backtracking (`(a|aa)+$` previously blocked the event loop for 43–160 seconds past a 5 second deadline), truncated output no longer rewrites the exit code to 0, `strong_browse` can reopen after `close`, `open` cache keys keep `source`/`ref`, and workspace `search` rejects blank queries and matches multi-line literals.
+
+**Schema.** `strong_context` now declares the documented `brandIntent` and `allowBrandColors` parameters, which previously only worked through settings because the tool schema rejected them. Resident estimates grow by roughly 48 characters (default 1,467 → 1,515).
+
+**Unchanged contracts.** Sandbox routing, SSRF pinning and redirect re-checks, MCP transport, skill loading limits and the 64 KiB head/tail capture window behave exactly as in 0.4.4.
 
 ## 0.4.4 extension modes, built-in Shell and capture refinements — 2026-11-29
 

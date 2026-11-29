@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { WorkspaceError } from './workspace.mjs';
 import { findTrustedExecutable } from './trusted-executable.mjs';
+import { decodeBytes } from './stream-output.mjs';
 
 const READY = '@@DSH_DESKTOP_READY@@';
 const RESULT = '@@DSH_DESKTOP_RESULT@@';
@@ -591,13 +592,19 @@ async function createSession(root) {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
-  const instance = { child, dir, closed: false, pending: null, stderr: '' };
+  const instance = { child, dir, closed: false, pending: null, stderr: Buffer.alloc(0) };
+  // PowerShell writes stderr in the console code page (GBK on zh-CN Windows);
+  // decoding the raw stream as UTF-8 turned every crash report into mojibake.
+  // Keep raw bytes and let decodeBytes try strict UTF-8 first, then GBK.
+  const stderrTail = () => decodeBytes(instance.stderr, { trimTail: true }).trim();
   let readyResolve;
   let readyReject;
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
-  const timer = setTimeout(() => readyReject(new WorkspaceError('DESKTOP_UNAVAILABLE', '启动 Windows 桌面自动化主机超时。' + (instance.stderr ? ' ' + instance.stderr.slice(-500) : ''))), START_TIMEOUT);
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', chunk => { instance.stderr = (instance.stderr + chunk).slice(-8000); });
+  const timer = setTimeout(() => {
+    const detail = stderrTail().slice(-500);
+    readyReject(new WorkspaceError('DESKTOP_UNAVAILABLE', '启动 Windows 桌面自动化主机超时。' + (detail ? ' ' + detail : '')));
+  }, START_TIMEOUT);
+  child.stderr.on('data', chunk => { instance.stderr = Buffer.concat([instance.stderr, Buffer.from(chunk)]).subarray(-16000); });
   const lines = createInterface({ input: child.stdout });
   lines.on('line', line => {
     if (!instance.ready) {
@@ -636,7 +643,7 @@ async function createSession(root) {
   });
   child.once('exit', (code, signalName) => {
     clearTimeout(timer);
-    const detail = instance.stderr.trim();
+    const detail = stderrTail();
     const error = new WorkspaceError('DESKTOP_UNAVAILABLE', 'Windows 桌面自动化主机已退出（' + (signalName || code) + '）。' + (detail ? ' ' + detail.slice(-8000) : ''));
     if (!instance.ready) readyReject(error);
     failSession(instance, error);
@@ -667,7 +674,16 @@ function serialize(task) {
 
 async function request(root, payload, signal) {
   return serialize(async () => {
-    const instance = await getSession(root);
+    let instance;
+    try {
+      instance = await getSession(root);
+    } catch (error) {
+      // One transparent rebuild: transient host crashes (Add-Type under AV/AMSI
+      // hooks) usually succeed on a fresh PowerShell process. A second failure
+      // is the real answer and propagates.
+      if (error?.code !== 'DESKTOP_UNAVAILABLE') throw error;
+      instance = await getSession(root);
+    }
     if (signal?.aborted) throw new WorkspaceError('ABORTED', 'Operation cancelled.');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

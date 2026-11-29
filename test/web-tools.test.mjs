@@ -437,3 +437,50 @@ test('caller aborts cancel both engines instead of waiting for the budget', asyn
     assert.deepEqual(aborted.sort(), ['bing', 'duckduckgo']);
   });
 });
+
+test('open cache keeps ?source= / ?ref= distinguishing while still stripping utm_*', async () => {
+  const seen = [];
+  await withFetch(async url => {
+    seen.push(String(url));
+    const tag = new URL(String(url)).searchParams.get('source') ?? 'none';
+    return htmlResponse('<html><head><title>Page ' + tag + '</title></head><body><p>body ' + tag + '</p></body></html>', { url: String(url) });
+  }, async () => {
+    // Regression: ref/source were treated as tracking params and stripped from the
+    // open cache key, so ?source=b returned the cached body of ?source=a.
+    const a = await runWebTool({ action: 'open', target: 'https://example.com/listing?source=a', maxChars: 500 });
+    const b = await runWebTool({ action: 'open', target: 'https://example.com/listing?source=b', maxChars: 500 });
+    assert.equal(a.title, 'Page a');
+    assert.equal(b.title, 'Page b');
+    const utm = await runWebTool({ action: 'open', target: 'https://example.com/listing?source=a&utm_source=x', maxChars: 500 });
+    assert.equal(utm.title, 'Page a');
+    assert.equal(seen.length, 2, 'utm variant must be served from cache: ' + seen.join(', '));
+  });
+});
+
+test('extractPage keeps bare < in text and only strips real tags', () => {
+  const page = extractPage('<html><body><p>literal math: 5 < 10 > 3</p><p>a <b>bold</b> c</p></body></html>', 'https://example.com/x');
+  assert.match(page.text, /5 < 10 > 3/);
+  assert.match(page.text, /a bold c/);
+  const label = extractPage('<html><body><a href="/x">price < 100</a></body></html>', 'https://example.com/x');
+  assert.equal(label.links[0].text, 'price < 100');
+});
+
+test('extractPage resolves relative links against <base href> when present', () => {
+  const page = extractPage('<html><head><base href="https://cdn.example.com/assets/"><title>T</title></head><body><a href="docs/x.html">Doc</a></body></html>', 'https://site.example/dir/page.html');
+  assert.deepEqual(page.links, [{ text: 'Doc', url: 'https://cdn.example.com/assets/docs/x.html' }]);
+  const invalid = extractPage('<html><head><base href="ftp://cdn.example.com/x/"></head><body><a href="docs/x.html">Doc</a></body></html>', 'https://site.example/dir/page.html');
+  assert.deepEqual(invalid.links, [{ text: 'Doc', url: 'https://site.example/dir/docs/x.html' }]);
+});
+
+test('redirects to non-web protocols fail with a policy error, not a socket crash', async () => {
+  await withFetch(async url => {
+    if (String(url).includes('example.com/away')) return new Response(null, { status: 302, headers: { location: 'file:///C:/Windows/win.ini' } });
+    return htmlResponse('<html><body>never</body></html>');
+  }, async () => {
+    await assert.rejects(() => runWebTool({ action: 'open', target: 'https://example.com/away', maxChars: 500 }), error => {
+      assert.equal(error.code, 'WEB_BLOCKED_URL');
+      assert.match(error.message, /file:/);
+      return true;
+    });
+  });
+});

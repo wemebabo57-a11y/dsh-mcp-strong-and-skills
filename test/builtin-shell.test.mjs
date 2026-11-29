@@ -362,3 +362,20 @@ test('builtin shell keeps exec redirection, errexit and indexed assignment seman
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('external output past the capture cap is killed with a non-zero exit', async () => {
+  const root = await makeRoot();
+  try {
+    const run = (command, extra = {}) => runBuiltinShell({ command, cwd: root, root, env: { ...process.env }, timeoutMs: 30000, ...extra });
+    const small = await run('node -e "process.stdout.write(\'ok\')"');
+    assert.equal(small.exitCode, 0);
+    assert.equal(small.stdout, 'ok');
+    const cut = await run('node -e "process.stdout.write(Buffer.alloc(3 * 1024 * 1024, 97).toString())"');
+    assert.equal(cut.exitCode, 143, cut.stderr);
+    assert.match(cut.stderr, /输出超过上限，进程已被终止/);
+    assert.ok(cut.truncated, 'run must report truncation');
+    assert.ok(cut.stdout.length > 0, 'head+tail window must survive');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

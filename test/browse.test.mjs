@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { BROWSE_TOOL, findBrowser, parseKey, runBrowseTool, selectorExpression } from '../src/browse.mjs';
+import { BROWSE_TOOL, findBrowser, parseKey, runBrowseTool, selectorExpression, setClosedRootForTest } from '../src/browse.mjs';
 
 test('strong_browse schema stays compact and action-oriented', () => {
   assert.equal(BROWSE_TOOL.name, 'strong_browse');
@@ -62,4 +62,17 @@ test('parseKey supports modifier combos, named keys and plain letters', () => {
   assert.equal(parseKey('Enter').code, 13);
   assert.throws(() => parseKey('Bogus+A'), /修饰键/);
   assert.throws(() => parseKey('Ctrl+F12'), /不支持的按键/);
+});
+
+test('open can reopen after an explicit close while other actions stay locked', async () => {
+  setClosedRootForTest('reopen-root', true);
+  try {
+    // open must bypass closedRoots: the valid URL fails on the private-address
+    // policy (a no-launch path), not with BROWSER_NOT_OPEN.
+    await assert.rejects(() => runBrowseTool({ action: 'open', url: 'http://127.0.0.1:9/' }, { root: 'reopen-root' }), error => error.code === 'WEB_BLOCKED_URL');
+    await assert.rejects(() => runBrowseTool({ action: 'snapshot' }, { root: 'reopen-root' }), error => error.code === 'BROWSER_NOT_OPEN');
+    await assert.rejects(() => runBrowseTool({ action: 'open', url: 'not-a-url' }, { root: 'reopen-root' }), /http\(s\) 网址/);
+  } finally {
+    setClosedRootForTest('reopen-root', false);
+  }
 });

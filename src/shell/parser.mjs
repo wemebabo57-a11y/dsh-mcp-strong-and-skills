@@ -139,6 +139,8 @@ class Parser {
     }
     if (token.t === 'word') {
       const text = plainWord(token);
+      if (text === 'select') throw new Error('内置 Bash: 语法错误：暂不支持 select 循环');
+      if (text === 'coproc') throw new Error('内置 Bash: 语法错误：暂不支持 coproc');
       if (text === 'if') { this.next(); return this.parseIf(); }
       if (text === 'while' || text === 'until') { this.next(); return this.parseWhile(text); }
       if (text === 'for') { this.next(); return this.parseFor(); }

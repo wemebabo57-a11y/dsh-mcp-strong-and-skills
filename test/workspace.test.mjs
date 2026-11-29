@@ -254,3 +254,46 @@ test('diff scope distinguishes staged, unstaged and HEAD changes and preserves n
   assert.match(all.diff, /测试文件\.txt/);
   await assert.rejects(workspace.run({ action: 'diff', scope: 'sideways' }), { code: 'INVALID_ARGUMENTS' });
 });
+
+test('search rejects blank queries and matches multi-line literal queries', async (t) => {
+  const root = await fixture(t, { 'src/multi.js': 'begin\nalpha\nalpha two\nend\n', 'aa.txt': 'aa aa\n' });
+  const workspace = new Workspace(root);
+  await assert.rejects(workspace.run({ action: 'search', query: '   ' }), { code: 'INVALID_QUERY' });
+  await assert.rejects(workspace.run({ action: 'search', query: '\n\t' }), { code: 'INVALID_QUERY' });
+  const multiline = await workspace.run({ action: 'search', query: 'begin\nalpha' });
+  assert.deepEqual(multiline.matches, [{ path: 'src/multi.js', line: 1, column: 1, text: 'begin' }]);
+  const repeated = await workspace.run({ action: 'search', query: 'alpha\nalpha' });
+  assert.deepEqual(repeated.matches, [{ path: 'src/multi.js', line: 2, column: 1, text: 'alpha' }]);
+  const crlf = await workspace.run({ action: 'search', query: 'begin\r\nalpha' });
+  assert.deepEqual(crlf.matches, [{ path: 'src/multi.js', line: 1, column: 1, text: 'begin' }]);
+  const everyOccurrence = await workspace.run({ action: 'search', query: 'aa', path: 'aa.txt' });
+  assert.deepEqual(everyOccurrence.matches.map((entry) => entry.column), [1, 4]);
+});
+
+test('read hints when start is beyond the file and missing paths stay relative', async (t) => {
+  const root = await fixture(t, { 'small.txt': 'one\ntwo' });
+  const workspace = new Workspace(root);
+  const beyond = await workspace.run({ action: 'read', path: 'small.txt', start: 99 });
+  assert.deepEqual(beyond.lines, []);
+  assert.equal(beyond.totalLines, 2);
+  assert.match(beyond.hint, /start 99/);
+  const exact = await workspace.run({ action: 'read', path: 'small.txt', start: 2 });
+  assert.deepEqual(exact.lines, [{ line: 2, text: 'two' }]);
+  assert.equal(exact.hint, undefined);
+  await assert.rejects(workspace.run({ action: 'read', path: 'nope.txt' }), (error) => {
+    assert.equal(error.code, 'FILE_NOT_FOUND');
+    assert.equal(error.message.includes(root), false, 'must not leak absolute paths');
+    assert.equal(error.message, 'Path not found: nope.txt');
+    return true;
+  });
+  await assert.rejects(workspace.run({ action: 'read', path: 'nested/missing.txt' }), { code: 'FILE_NOT_FOUND' });
+});
+
+test('style explains when no scannable style files exist', async (t) => {
+  const root = await fixture(t, { 'src/plain.js': 'const color = "blue";\n' });
+  const workspace = new Workspace(root);
+  const style = await workspace.run({ action: 'style' });
+  assert.deepEqual(style.warnings, []);
+  assert.match(style.note, /No scannable style files/);
+  assert.match(style.note, /\.css \.scss/);
+});

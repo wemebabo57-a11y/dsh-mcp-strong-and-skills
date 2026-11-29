@@ -18,6 +18,10 @@ On-demand skills. Bounded by default. Deeper when you ask.
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的编码增强插件。**所有模型共享通用增强，DeepSeek V4 Pro 与 V4.1 Flash 1017 再获得专用工作策略；需要更深的工作方法时，可开启扩展模式，再选计划、审查或探索。** 内置 11 个按需技能、6 个默认工具入口（含联网搜索与真实后台浏览器）、可选的 Shell 工具（Windows 沙箱下自动使用插件内置 Bash；非受限时优先 Git Bash，也可选 WSL、PowerShell 7、cmd 或内置 Bash）、可选的 Windows 桌面工具（全局真实鼠标/键盘、窗口与全屏或指定窗口截图）、可关闭的增强思考，以及独立的 stdio MCP 服务。
 
+**0.4.4-1130 补丁版修复一批静默失败：** Shell 的灾难性回溯正则可绕过 5 秒截止（40 字符卡 43 秒、48 字符卡 159 秒），输出截断会把失败命令的退出码改写成 0，`strong_browse` 关闭后无法重开，`open` 把 `?source=`/`?ref=` 当追踪参数而串页，工作区多行查询静默 0 命中；同时修正正文裸 `<` 丢字、`<base href>` 相对链接、非 web 协议重定向、Windows GBK 错误乱码与 MCP 大图静默丢弃。工具面、配置字段与默认入口数不变，升级不需要迁移 profile。
+
+**0.4.4-1130 验证：** 502 项自动测试、`node scripts/check.mjs` 与 `node scripts/build-ui.mjs --check` 通过；未调用模型，未做真机键鼠验收。详见[0.4.4-1130 发行说明](docs/releases/0.4.4-1130.md)与[兼容性记录](docs/compatibility.md)。
+
 **0.4.4 正式版移除「we need to 思维」和「无限 token 模式」，新增扩展模式（计划 / 审查 / 探索），并优化内置 Shell、联网搜索、桌面截图与常驻提示词：** 扩展模式是独立总开关，开启后才能分别启用三个子模式；子模式只追加工作方法，不改变工具面、预算、沙箱或模型参数。内置 `find` 支持 `-exec ... {} \;` 与 `-exec ... {} +`（受限沙箱只运行支持的同步内置命令和 coreutils）；搜索解析不再依赖 HTML 属性顺序，正文保留段落；桌面默认由用户执行真机验收，窗口截图失败不会改截屏幕，浏览器 `view`/`screenshot` 可调 JPEG 质量。旧 profile 中的 `weNeedToThinking`/`unlimitedTokens` 会被忽略，CLI 也不再接受 `--we-need-to`/`--unlimited`。
 
 **0.4.4 验证：** Windows 上 468 项自动测试通过，另用真实 DSH 0.2.1-rc.3 组件通过 14 项契约检查，验证真机测试规则的注入和开关隔离；不发模型请求，不操作桌面键鼠。详见[0.4.4 发行说明](docs/releases/0.4.4.md)与[兼容性记录](docs/compatibility.md)。
@@ -44,7 +48,7 @@ On-demand skills. Bounded by default. Deeper when you ask.
 
 保存的是来源登记，首次工具调用才访问资料。默认只列目录，检索小量带来源、路径、行号的命中，再定向读片段；知识结果始终最多 6000 字符，扩展模式也不会绕过该预算。卡片占用少量常驻上下文，源码变化后请更新。[教程与 CLI/MCP 配置](docs/knowledge.md)。
 
-0.4.4-preview.1 的安全审计、浏览器真实交互与桌面自动化见[更新记录](CHANGELOG.md)和[预览版发行说明](docs/releases/0.4.4-preview.1.md)；0.4.3 的安全、Shell 语义、提示词与性能变更见[0.4.3 发行说明](docs/releases/0.4.3.md)，历史预览版保留在更新记录中。也可按下文直接从仓库安装。
+0.4.4-1130 的静默失败修复见[补丁版发行说明](docs/releases/0.4.4-1130.md)；0.4.4-preview.1 的安全审计、浏览器真实交互与桌面自动化见[更新记录](CHANGELOG.md)和[预览版发行说明](docs/releases/0.4.4-preview.1.md)；0.4.3 的安全、Shell 语义、提示词与性能变更见[0.4.3 发行说明](docs/releases/0.4.3.md)，历史预览版保留在更新记录中。也可按下文直接从仓库安装。
 
 ## 快速开始
 
@@ -306,7 +310,7 @@ node bin/strong.mjs serve --root /absolute/path/to/project --desktop on
 
 ## 上下文预算
 
-0.4.4 默认扩展工具与均衡增强约 **1,467 tokens**（6 个入口）；切换为精简工具并关闭增强思考约 **525 tokens**（2 个入口）。所有普通模式都**不预载技能正文**，不会后台调用模型或运行隐藏的多轮评审；联网与浏览器工具只在被调用时访问网络。数字为字符启发式估算，不是 DeepSeek tokenizer 或账单测量，也未计入宿主上下文与 MCP 包装，可自行复算：
+默认扩展工具与均衡增强约 **1,515 tokens**（6 个入口；0.4.4 补丁线为 style 检查补回两个品牌参数，增加约 48）；切换为精简工具并关闭增强思考约 **573 tokens**（2 个入口）。所有普通模式都**不预载技能正文**，不会后台调用模型或运行隐藏的多轮评审；联网与浏览器工具只在被调用时访问网络。数字为字符启发式估算，不是 DeepSeek tokenizer 或账单测量，也未计入宿主上下文与 MCP 包装，可自行复算：
 
 ```sh
 node bin/strong.mjs budget
@@ -315,7 +319,7 @@ node bin/strong.mjs budget --claude-mode on
 node bin/strong.mjs budget --expand on --plan on --review-mode on --explore on
 ```
 
-在默认配置上，Claude 模式约 **1,592 tokens**；扩展模式三个子模式全开约 **1,760**。Shell 约 **1,825**，桌面约 **2,024**，两者同时开启约 **2,382**。关闭增强思考的精简工具集加 Shell 约 **882**，只加计划模式约 **613**。Flash 专用策略约 **1,521**，Pro 约 **1,520**。CLI `budget` 报告实际生效的工作模式，以及 `maxResultChars`、`maxFiles`、`maxFileBytes`、`maxSkillLoads` 上限。
+在默认配置上，Claude 模式约 **1,640 tokens**；扩展模式三个子模式全开约 **1,808**。Shell 约 **1,872**，桌面约 **2,072**，两者同时开启约 **2,429**。关闭增强思考的精简工具集加 Shell 约 **929**，只加计划模式约 **661**。Flash 专用策略约 **1,569**，Pro 约 **1,568**。CLI `budget` 报告实际生效的工作模式，以及 `maxResultChars`、`maxFiles`、`maxFileBytes`、`maxSkillLoads` 上限。
 
 | Profile（普通模式） | 单次结果字符上限 | 最多扫描文件 | 每次最多加载技能 |
 | --- | ---: | ---: | ---: |

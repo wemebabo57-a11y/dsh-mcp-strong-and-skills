@@ -18,6 +18,44 @@ function quantifierAt(source, i) {
   return { end: j + 1, lazy: false };
 }
 
+function splitTopLevelBranches(body) {
+  const branches = [];
+  let depth = 0;
+  let inClass = false;
+  let classStart = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '\\') { i++; continue; }
+    if (inClass) {
+      if (ch === ']' && i > classStart + 1) inClass = false;
+      continue;
+    }
+    if (ch === '[') { inClass = true; classStart = i; continue; }
+    if (ch === '(') { depth++; continue; }
+    if (ch === ')') { depth--; continue; }
+    if (ch === '|' && depth === 0) { branches.push(body.slice(start, i)); start = i + 1; }
+  }
+  branches.push(body.slice(start));
+  return branches;
+}
+
+function branchesOverlap(branches) {
+  if (branches.length < 2) return false;
+  for (const branch of branches) {
+    if (branch.length === 0) return true;
+  }
+  for (let i = 0; i < branches.length; i++) {
+    for (let j = i + 1; j < branches.length; j++) {
+      const a = branches[i];
+      const b = branches[j];
+      if (a.length === 0 || b.length === 0) continue;
+      if (b.startsWith(a) || a.startsWith(b)) return true;
+    }
+  }
+  return false;
+}
+
 export function isRiskyRegex(source) {
   const text = String(source || '');
   if (text.length > MAX_REGEX_LENGTH) return true;
@@ -42,7 +80,7 @@ export function isRiskyRegex(source) {
         else if (text[j + 1] === '<') { const close = text.indexOf('>', j + 2); j = close === -1 ? text.length : close + 1; }
         else j += 2;
       }
-      stack.push({ quantified: false });
+      stack.push({ quantified: false, containsOverlap: false, start: j });
       i = j - 1;
       lastQuantifier = false;
       continue;
@@ -53,9 +91,19 @@ export function isRiskyRegex(source) {
       let j = i + 1;
       while (j < text.length && /\s/.test(text[j])) j++;
       const next = quantifierAt(text, j);
-      // A quantified group whose body already contains a quantifier is the
-      // (a+)+ / (?:a*)* shape. A plain (ab)+ is linear and stays allowed.
-      if (group && group.quantified && next) return true;
+      if (group) {
+        const body = text.slice(group.start, i);
+        const overlap = branchesOverlap(splitTopLevelBranches(body));
+        // A quantified group whose body already contains a quantifier is the
+        // (a+)+ / (?:a*)* shape. An alternation where one branch is a prefix
+        // of another ((a|aa)+) backtracks exponentially under the same
+        // condition. A plain (ab)+ and disjoint branches like (a|b)+ are
+        // linear and stay allowed.
+        if (next && (group.quantified || group.containsOverlap || overlap)) return true;
+        if (overlap || group.containsOverlap) {
+          for (const parent of stack) parent.containsOverlap = true;
+        }
+      }
       lastQuantifier = false;
       continue;
     }

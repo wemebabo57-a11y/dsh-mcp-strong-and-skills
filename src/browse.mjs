@@ -42,8 +42,15 @@ const sessions = new Map();
 const pendingSessions = new Map();
 const children = new Set();
 // Roots closed by an explicit close action; actions on them must fail instead
-// of silently relaunching a blank session.
+// of silently relaunching a blank session. open is exempt: reopening a URL is
+// the documented recovery path, so it clears the marker instead of failing.
 const closedRoots = new Set();
+
+// Test seam: simulate an explicit close without launching a real browser.
+export function setClosedRootForTest(key, closed = true) {
+  if (closed) closedRoots.add(key);
+  else closedRoots.delete(key);
+}
 
 function browserCandidates() {
   const env = process.env;
@@ -525,11 +532,16 @@ async function mouseDrag(cdp, from, to, button = 'left') {
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button, buttons: 0, clickCount: 1 });
 }
 
-const INTERACTIVE_STATE = '(() => { const out = []; const nodes = [...document.querySelectorAll("a,button,input,textarea,select,[role=button],[contenteditable=true]")];'
+const INTERACTIVE_LIMIT = 40;
+// Counts every visible interactive element but returns only the first
+// INTERACTIVE_LIMIT, so callers can tell "the page has more" from "this is
+// everything" and scroll instead of guessing at invisible elements.
+const INTERACTIVE_STATE = '(() => { const elements = []; let total = 0; const nodes = [...document.querySelectorAll("a,button,input,textarea,select,[role=button],[contenteditable=true]")];'
   + ' for (const el of nodes) { const r = el.getBoundingClientRect(); if (!r || r.width < 1 || r.height < 1) continue;'
-  + ' out.push({ tag: (el.tagName || "").toLowerCase(), text: (el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "").trim().slice(0, 80),'
-  + ' id: el.id || undefined, name: el.name || undefined, type: el.type || undefined, href: el.href || undefined, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });'
-  + ' if (out.length >= 40) break; } return out; })()';
+  + ' total += 1;'
+  + ' if (elements.length < ' + INTERACTIVE_LIMIT + ') elements.push({ tag: (el.tagName || "").toLowerCase(), text: (el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "").trim().slice(0, 80),'
+  + ' id: el.id || undefined, name: el.name || undefined, type: el.type || undefined, href: el.href || undefined, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }); }'
+  + ' return { elements, total }; })()';
 
 // Without a selector, type into the element that currently has focus (the one
 // a previous click left focused); with a selector, focus that element first.
@@ -563,10 +575,8 @@ async function runAction(session, args, signal) {
   }
   if (action === 'open') {
     const url = String(args.url ?? '').trim();
-    if (!/^https?:\/\//i.test(url)) throw new WorkspaceError('INVALID_ARGUMENTS', 'open 需要 http(s) 网址。');
-    // Fail with a clear policy error before navigation; the Fetch guard below
-    // still covers redirects and page-issued requests.
-    await assertPublicUrl(new URL(url), session.allowPrivate === true);
+    // Format and SSRF checks already ran in runBrowseTool before the session
+    // existed; the Fetch guard below still covers redirects and page requests.
     const navigation = await session.cdp.send('Page.navigate', { url });
     if (navigation?.errorText) throw new WorkspaceError('BROWSER_NAVIGATION_FAILED', '导航失败：' + navigation.errorText);
     await waitReady(session.cdp);
@@ -576,16 +586,23 @@ async function runAction(session, args, signal) {
   }
   if (action === 'snapshot') {
     const state = await evaluate(session.cdp, PAGE_STATE);
-    const elements = await evaluate(session.cdp, INTERACTIVE_STATE).catch(() => []);
+    const interactive = await evaluate(session.cdp, INTERACTIVE_STATE).catch(() => ({ elements: [], total: 0 }));
+    const elements = interactive.elements;
+    const elementTotal = interactive.total;
     const body = clip(state.text, maxChars);
-    return { action, url: state.url, title: state.title, text: body.text, truncated: body.truncated, elements };
+    return { action, url: state.url, title: state.title, text: body.text, truncated: body.truncated, elements, elementTotal,
+      ...(elementTotal > elements.length ? { elementsTruncated: true, elementNote: '可交互元素只列出前 ' + elements.length + ' 个（共 ' + elementTotal + ' 个）；请滚动后重试 snapshot。' } : {}) };
   }
   if (action === 'view') {
     const state = await evaluate(session.cdp, PAGE_STATE);
-    const elements = await evaluate(session.cdp, INTERACTIVE_STATE).catch(() => []);
+    const interactive = await evaluate(session.cdp, INTERACTIVE_STATE).catch(() => ({ elements: [], total: 0 }));
+    const elements = interactive.elements;
+    const elementTotal = interactive.total;
     const image = await shot(session.cdp, session, args.fullPage === true, { format: 'jpeg', quality });
     const body = clip(state.text, maxChars);
-    return { action, url: state.url, title: state.title, text: body.text, truncated: body.truncated, elements, screenshot: image, note: '已返回页面截图：' + image.path };
+    return { action, url: state.url, title: state.title, text: body.text, truncated: body.truncated, elements, elementTotal,
+      ...(elementTotal > elements.length ? { elementsTruncated: true, elementNote: '可交互元素只列出前 ' + elements.length + ' 个（共 ' + elementTotal + ' 个）；请滚动后重试。' } : {}),
+      screenshot: image, note: '已返回页面截图：' + image.path };
   }
   if (action === 'screenshot') {
     const state = await evaluate(session.cdp, PAGE_STATE);
@@ -627,6 +644,11 @@ async function runAction(session, args, signal) {
       const x = Number(args.x);
       const y = Number(args.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) throw new WorkspaceError('INVALID_ARGUMENTS', 'mouse 需要 x、y 或 selector/text。');
+      if (x < 0 || y < 0 || x > VIEWPORT.width || y > VIEWPORT.height) {
+        // Chrome silently drops clicks outside the viewport; failing here beats
+        // reporting a "successful" click that changed nothing.
+        throw new WorkspaceError('INVALID_ARGUMENTS', '坐标 ' + x + ',' + y + ' 超出当前视口 ' + VIEWPORT.width + 'x' + VIEWPORT.height + '；请先滚动（action=scroll）或改用 selector/text 定位。');
+      }
       point = { x, y, tag: 'coordinate', label: '' };
     }
     await mouseClick(session.cdp, point, { button: args.button ?? 'left', clickCount: args.clickCount ?? 1 });
@@ -684,9 +706,19 @@ export async function runBrowseTool(args = {}, { root = '', config = {}, signal 
     closedRoots.add(key);
     return { action, closed: true };
   }
-  if (closedRoots.has(key)) throw new WorkspaceError('BROWSER_NOT_OPEN', '浏览器已用 close 关闭；请先用 action=open 重新打开网址。');
+  if (action === 'open') {
+    // Validate the URL and the SSRF policy before any launch so a bad open
+    // cannot spend a browser start; the session Fetch guard still covers
+    // redirects and page-issued requests.
+    const url = String(args.url ?? '').trim();
+    if (!/^https?:\/\//i.test(url)) throw new WorkspaceError('INVALID_ARGUMENTS', 'open 需要 http(s) 网址。');
+    await assertPublicUrl(new URL(url), config?.webAllowPrivate === true);
+    // An explicit close must be undoable by reopening the URL.
+    closedRoots.delete(key);
+  } else if (closedRoots.has(key)) {
+    throw new WorkspaceError('BROWSER_NOT_OPEN', '浏览器已用 close 关闭；请先用 action=open 重新打开网址。');
+  }
   const session = await sessionFor(key, config);
-  closedRoots.delete(key);
   session.lastUsed = Date.now();
   session.pending += 1;
   // A read-only snapshot or screenshot does not need the page to sit still, so

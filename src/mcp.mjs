@@ -23,9 +23,14 @@ async function imageContent(value) {
   if (!screenshot || typeof screenshot.path !== 'string' || !IMAGE_MEDIA_TYPES.has(screenshot.mediaType)) return null;
   try {
     const info = await stat(screenshot.path);
-    if (!info.isFile() || info.size > MAX_IMAGE_BYTES) return null;
+    if (!info.isFile()) return null;
+    if (info.size > MAX_IMAGE_BYTES) {
+      // Never drop a screenshot silently: the model would believe it has seen
+      // the screen. Say why the image is missing and how to still get it.
+      return { note: '截图 ' + Math.max(1, Math.round(info.size / 1024)) + ' KB 超过 MCP 图片上限 ' + Math.round(MAX_IMAGE_BYTES / 1024) + ' KB，未附加；像素仍在 ' + screenshot.path + '，可降低 quality 重试或分段查看。' };
+    }
     const data = await readFile(screenshot.path);
-    return { type: 'image', data: data.toString('base64'), mimeType: screenshot.mediaType };
+    return { image: { type: 'image', data: data.toString('base64'), mimeType: screenshot.mediaType } };
   } catch {
     return null;
   }
@@ -76,8 +81,9 @@ export function startMcp({ root, config = {}, input = process.stdin, output = pr
       try {
         const value = await engine.call(params.name, Object.hasOwn(params, 'arguments') ? params.arguments : {}, { signal });
         const content = [{ type: 'text', text: JSON.stringify(value) }];
-        const image = params.name === 'strong_browse' || params.name === 'strong_desktop' ? await imageContent(value) : null;
-        if (image) content.push(image);
+        const attached = params.name === 'strong_browse' || params.name === 'strong_desktop' ? await imageContent(value) : null;
+        if (attached?.image) content.push(attached.image);
+        if (attached?.note) content.push({ type: 'text', text: attached.note });
         return { content, isError: false };
       } catch (cause) {
         if (signal.aborted) throw cause;
