@@ -112,7 +112,7 @@ test('section provider accepts an explicitly supplied model-selection context wi
 });
 
 test('section provider follows saved switches with an explicit model-selection fixture', () => {
-  const state = { claudeMode: false, weNeedToThinking: false, enhancedThinking: true };
+  const state = { claudeMode: false, expandMode: false, planMode: false, enhancedThinking: true };
   const options = Object.fromEntries(Object.keys(state).map(key => [key, { get: () => state[key] }]));
   const { ctx, sections } = host();
   apply(ctx, options);
@@ -121,14 +121,16 @@ test('section provider follows saved switches with an explicit model-selection f
   const other = Object.freeze({ provider: 'deepseek', model: 'different-model', reasoningEffort: 'max' });
   assert.equal(render({ modelSelection: first }), buildPolicy({}, { selection: first }));
   state.claudeMode = true;
-  state.weNeedToThinking = true;
+  state.expandMode = true;
+  state.planMode = true;
   assert.equal(render({ modelSelection: first }), buildPolicy(state, { selection: first }));
   assert.equal(render({ modelSelection: other }), buildPolicy(state, { selection: other }));
-  assert.match(render({ modelSelection: other }), /we need to 思维/);
+  assert.match(render({ modelSelection: other }), /计划模式/);
   state.enhancedThinking = false;
-  assert.equal(render({ modelSelection: first }), buildPolicy({ enhancedThinking: false, claudeMode: true, weNeedToThinking: true }));
+  assert.equal(render({ modelSelection: first }), buildPolicy({ enhancedThinking: false, claudeMode: true, expandMode: true, planMode: true }));
   state.claudeMode = false;
-  state.weNeedToThinking = false;
+  state.expandMode = false;
+  state.planMode = false;
   assert.equal(render({ modelSelection: first }), buildPolicy({ enhancedThinking: false }));
   assert.equal(sections.length, 1);
   assert.deepEqual(first, { model: 'gateway/DeepSeek-R1', reasoningEffort: 'low' });
@@ -210,19 +212,22 @@ test('live desktop setting adds strong_desktop without exposing it by default', 
   await assert.rejects(registrations.get('strong_desktop').execute({ action: 'wait', ms: 1 }, { signal: new AbortController().signal }), /Unknown tool/);
 });
 
-test('unlimited native setting overrides compact discovery and stays live', async t => {
-  const root = await temporaryWorkspace(t, 'unlimited native');
-  const state = { unlimitedTokens: false };
+test('extension modes stay live without changing compact tool discovery', async t => {
+  const root = await temporaryWorkspace(t, 'extension native');
+  const state = { expandMode: false, planMode: false };
   const { ctx, sections, visibleNames } = host(undefined, root);
-  apply(ctx, { toolSet: 'compact', unlimitedTokens: { get: () => state.unlimitedTokens } });
+  apply(ctx, { toolSet: 'compact', expandMode: { get: () => state.expandMode }, planMode: { get: () => state.planMode } });
   assert.deepEqual(await visibleNames(), BASE_TOOLS.map(tool => tool.name));
-  assert.doesNotMatch(sections[0].text(), /无限 token 模式/);
-  state.unlimitedTokens = true;
-  assert.deepEqual(await visibleNames(), TOOLS.map(tool => tool.name));
-  assert.match(sections[0].text(), /无限 token 模式/);
+  assert.doesNotMatch(sections[0].text(), /计划模式/);
+  state.expandMode = true;
+  state.planMode = true;
+  assert.deepEqual(await visibleNames(), BASE_TOOLS.map(tool => tool.name));
+  assert.match(sections[0].text(), /计划模式/);
+  state.expandMode = false;
+  assert.doesNotMatch(sections[0].text(), /计划模式/);
   const schema = TOOLS.find(tool => tool.name === 'strong_context').inputSchema;
-  assert.equal(schema.properties.limit.maximum, 5000);
-  assert.equal(TOOLS.find(tool => tool.name === 'strong_skill').inputSchema.properties.limit.maximum, 8);
+  assert.equal(schema.properties.limit.maximum, 200);
+  assert.equal(TOOLS.find(tool => tool.name === 'strong_skill').inputSchema.properties.limit.maximum, 2);
 });
 
 test('native Standard Schema validates defaults and rejects invalid settings', async () => {
@@ -233,18 +238,20 @@ test('native Standard Schema validates defaults and rejects invalid settings', a
   const config = snapshotConfig(defaults.value);
   assert.equal(config.enhancedThinking, true);
   assert.equal(config.claudeMode, false);
-  assert.equal(config.weNeedToThinking, false);
+  assert.equal(config.expandMode, false);
+  assert.equal(config.planMode, false);
+  assert.equal(config.reviewMode, false);
+  assert.equal(config.exploreMode, false);
   assert.equal(config.thinkingLevel, 'balanced');
   assert.equal(config.clarification, 'more');
   assert.equal(config.modelPreset, 'auto');
   assert.equal(config.toolSet, 'expanded');
-  assert.equal(config.unlimitedTokens, false);
   assert.equal(config.shellTool, false);
   assert.equal(config.desktopTool, false);
   assert.equal(config.shellBackend, 'auto');
   assert.equal(config.shellPath, '');
   assert.equal(config.wslDistro, '');
-  for (const invalid of [{ unlimitedTokens: 'true' }, { enhancedThinking: 'false' }, { claudeMode: 'true' }, { weNeedToThinking: 1 }, { thinkingLevel: 'unbounded' }, { toolSet: 'all' }, { modelPreset: 'deepseek-v4.1-flash-api' }, { shellTool: 'true' }, { desktopTool: 'true' }, { shellBackend: 'fish' }, { shellPath: 'x'.repeat(1001) }, { wslDistro: 'x'.repeat(101) }, { maxFiles: 1 }]) {
+  for (const invalid of [{ expandMode: 'true' }, { planMode: 1 }, { reviewMode: 0 }, { exploreMode: 'false' }, { enhancedThinking: 'false' }, { claudeMode: 'true' }, { thinkingLevel: 'unbounded' }, { toolSet: 'all' }, { modelPreset: 'deepseek-v4.1-flash-api' }, { shellTool: 'true' }, { desktopTool: 'true' }, { shellBackend: 'fish' }, { shellPath: 'x'.repeat(1001) }, { wslDistro: 'x'.repeat(101) }, { maxFiles: 1 }]) {
     const result = await standard.validate(invalid);
     assert.ok(result.issues?.length, JSON.stringify(invalid));
   }
@@ -354,9 +361,10 @@ test('screenshot attachment stays pure JSON while rendering an image block', asy
   const png = path.join(root, 'shot.png');
   await fs.writeFile(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
   const original = StrongEngine.prototype.call;
-  StrongEngine.prototype.call = async () => ({
+  StrongEngine.prototype.call = async (name) => ({
     action: 'screenshot', url: 'https://example.com/', title: 'Example',
-    screenshot: { path: png, mediaType: 'image/png', width: 1, height: 1, fullPage: false }, note: 'saved',
+    screenshot: { path: png, mediaType: 'image/png', width: 1, height: 1, fullPage: false,
+      ...(name === 'strong_desktop' ? { x: -1280, y: 0 } : {}) }, note: 'saved',
   });
   t.after(() => { StrongEngine.prototype.call = original; });
   const { ctx, registrations } = host(undefined, root);
@@ -370,6 +378,7 @@ test('screenshot attachment stays pure JSON while rendering an image block', asy
   const tool = registrations.get('strong_browse');
   const value = await tool.execute({ action: 'screenshot' }, execution);
   assert.equal(value.image.attached, true);
+  assert.equal(Object.hasOwn(value.image, 'x'), false);
   assert.equal(Object.hasOwn(value, 'screenshot'), false);
   assert.equal(Object.hasOwn(value, '_imageBlocks'), false);
   for (const key of Object.getOwnPropertyNames(value)) {
@@ -381,4 +390,12 @@ test('screenshot attachment stays pure JSON while rendering an image block', asy
   assert.equal(rendered[0].type, 'text');
   assert.deepEqual(JSON.parse(rendered[0].text), value);
   assert.deepEqual(rendered[1], { type: 'image', attachment: { id: 'image-1' } });
+
+  const desktop = registrations.get('strong_desktop');
+  const desktopValue = await desktop.execute({ action: 'screenshot', hwnd: 42 }, execution);
+  assert.deepEqual(desktopValue.image, { path: png, width: 1, height: 1, attached: true, x: -1280, y: 0 });
+  assert.deepEqual(JSON.parse(desktop.output.render({}, desktopValue)[0].text).image, desktopValue.image);
+  const textOnly = await desktop.execute({ action: 'screenshot', hwnd: 42 }, { signal: execution.signal });
+  assert.deepEqual(textOnly.image, { ...desktopValue.image, attached: false });
+  assert.equal(desktop.output.render({}, textOnly).length, 1);
 });

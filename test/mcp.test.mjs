@@ -144,12 +144,12 @@ test('MCP reads a saved project card and retrieves local knowledge on demand thr
   assert.equal(tools.result.tools.find(tool => tool.name === 'strong_context').annotations.openWorldHint, true);
 });
 
-test('MCP mode flags enable Claude guidance and all-model we-need-to guidance', async t => {
-  const c = client(t, 'lean', ['--claude-mode', 'on', '--we-need-to', 'on', '--model', 'deepseek-v4-pro']);
+test('MCP mode flags enable Claude guidance and extension mode guidance', async t => {
+  const c = client(t, 'lean', ['--claude-mode', 'on', '--expand', 'on', '--plan', 'on', '--model', 'deepseek-v4-pro']);
   const init = await initialize(c);
   assert.match(init.instructions, /界面参考（前端任务）/);
   assert.match(init.instructions, /工作方法：/);
-  assert.match(init.instructions, /we need to 思维/);
+  assert.match(init.instructions, /计划模式/);
   const listed = await c.request(2, 'tools/list');
   assert.equal(listed.result.tools.length, 6);
 });

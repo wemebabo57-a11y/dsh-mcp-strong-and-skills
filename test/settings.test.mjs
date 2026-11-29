@@ -88,7 +88,7 @@ test('host refusal/reconnect updates and transport errors preserve accepted sett
 test('invalid UI values never reach the Host and reset clears overrides atomically', async () => {
   const f = fixture();
   const controller = createSettingsController(f.form);
-  for (const [field, value] of [['thinkingLevel', 'extreme'], ['enhancedThinking', 'false'], ['claudeMode', 'true'], ['weNeedToThinking', 1], ['unlimitedTokens', 'true'], ['shellTool', 'true'], ['shellBackend', 'fish'], ['shellPath', 'x'.repeat(1001)], ['wslDistro', 'x'.repeat(101)], ['brandIntent', 'x'.repeat(201)], ['maxSkillLoads', 3], ['maxFiles', 1.5]]) {
+  for (const [field, value] of [['thinkingLevel', 'extreme'], ['enhancedThinking', 'false'], ['claudeMode', 'true'], ['expandMode', 'true'], ['planMode', 1], ['reviewMode', 0], ['exploreMode', 'false'], ['shellTool', 'true'], ['shellBackend', 'fish'], ['shellPath', 'x'.repeat(1001)], ['wslDistro', 'x'.repeat(101)], ['brandIntent', 'x'.repeat(201)], ['maxSkillLoads', 3], ['maxFiles', 1.5]]) {
     assert.equal(await controller.set(field, value), false);
   }
   assert.equal(f.writes.length, 0);
@@ -97,32 +97,25 @@ test('invalid UI values never reach the Host and reset clears overrides atomical
   controller.dispose();
 });
 
-test('older Host profiles show both modes off without writing defaults and mode reset clears overrides', async () => {
+test('older Host profiles show extension modes off without writing defaults and mode reset clears overrides', async () => {
   const previous = { ...defaults() };
-  delete previous.claudeMode;
-  delete previous.weNeedToThinking;
-  delete previous.unlimitedTokens;
+  const fields = ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode'];
+  for (const field of fields) delete previous[field];
   const f = fixture({ status: 'ready', writable: true, value: previous });
   const controller = createSettingsController(f.form);
-  assert.equal(controller.store.getSnapshot().value.claudeMode, false);
-  assert.equal(controller.store.getSnapshot().value.weNeedToThinking, false);
-  assert.equal(controller.store.getSnapshot().value.unlimitedTokens, false);
+  for (const field of fields) assert.equal(controller.store.getSnapshot().value[field], false, field);
   assert.deepEqual(f.writes, []);
-  for (const field of ['claudeMode', 'weNeedToThinking', 'unlimitedTokens']) {
+  for (const field of fields) {
     assert.equal(await controller.set(field, true), true);
     assert.equal(controller.store.getSnapshot().value[field], true);
   }
   f.form.set = async () => false;
-  assert.equal(await controller.set('weNeedToThinking', false), false);
-  assert.equal(controller.store.getSnapshot().value.weNeedToThinking, true);
+  assert.equal(await controller.set('planMode', false), false);
+  assert.equal(controller.store.getSnapshot().value.planMode, true);
   assert.equal(await controller.reset(), true);
-  assert.equal(controller.store.getSnapshot().value.claudeMode, false);
-  assert.equal(controller.store.getSnapshot().value.weNeedToThinking, false);
-  assert.equal(controller.store.getSnapshot().value.unlimitedTokens, false);
+  for (const field of fields) assert.equal(controller.store.getSnapshot().value[field], false, field);
   const resets = f.writes.at(-1).ops.map(operation => operation.path[0]);
-  assert.ok(resets.includes('claudeMode'));
-  assert.ok(resets.includes('weNeedToThinking'));
-  assert.ok(resets.includes('unlimitedTokens'));
+  for (const field of fields) assert.ok(resets.includes(field), field);
   controller.dispose();
 });
 
@@ -323,11 +316,13 @@ test('number and text blur edits restore saved values on refusal and read-only f
 test('both native surfaces expose bilingual mode switches, persist choices, and explain enhanced-off behavior', async () => {
   const f = fixture();
   const ui = pluginFixture(f.form);
+  const fields = ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode'];
+  const dependent = new Set(['planMode', 'reviewMode', 'exploreMode']);
   for (const dictionary of [EN, ZH]) {
     for (const surface of ['settings.section', 'plugins.bundle.config']) {
       const tree = ui.render(surface, dictionary);
       assert.ok(content(tree).includes(dictionary.modes));
-      for (const field of ['claudeMode', 'weNeedToThinking', 'unlimitedTokens']) {
+      for (const field of fields) {
         const input = control(tree, field);
         const nodes = descendants(tree);
         const label = nodes.find(node => node.type === 'label' && node.props.htmlFor === input.props.id);
@@ -336,10 +331,15 @@ test('both native surfaces expose bilingual mode switches, persist choices, and 
         assert.equal(content(hint), dictionary[`${field}Hint`]);
         assert.equal(input.props.role, 'switch');
         assert.equal(input.props.checked, false);
+        assert.equal(input.props.disabled, dependent.has(field), field);
       }
+      assert.ok(content(tree).includes(dictionary.expandNote));
     }
   }
-  for (const field of ['claudeMode', 'weNeedToThinking', 'unlimitedTokens']) {
+  control(ui.render(), 'expandMode').props.onChange({ currentTarget: { checked: true } });
+  await tick();
+  for (const field of dependent) assert.equal(control(ui.render(), field).props.disabled, false, field);
+  for (const field of fields) {
     control(ui.render(), field).props.onChange({ currentTarget: { checked: true } });
     await tick();
     assert.equal(f.form.getSnapshot().value[field], true);
@@ -349,15 +349,15 @@ test('both native surfaces expose bilingual mode switches, persist choices, and 
   for (const dictionary of [EN, ZH]) {
     const tree = ui.render('settings.section', dictionary);
     assert.ok(content(tree).includes(dictionary.modesThinkingOff));
-    assert.ok(content(tree).includes(dictionary.unlimitedOn));
-    for (const field of ['claudeMode', 'weNeedToThinking', 'unlimitedTokens']) {
+    assert.equal(content(tree).includes(dictionary.expandNote), false);
+    for (const field of fields) {
       assert.equal(control(tree, field).props.checked, true);
       assert.equal(control(tree, field).props.disabled, false, 'preferences remain editable while planning is paused');
     }
   }
   ui.dispose();
   const reopened = pluginFixture(f.form);
-  for (const field of ['claudeMode', 'weNeedToThinking', 'unlimitedTokens']) assert.equal(control(reopened.render(), field).props.checked, true);
+  for (const field of fields) assert.equal(control(reopened.render(), field).props.checked, true, field);
   reopened.dispose();
 });
 
@@ -497,10 +497,13 @@ test('packaged bundle is fresh, registers lazily, and runs the same client surfa
   assert.ok(content(ui.render()).includes(EN.unavailable));
   f.form.publish({ status: 'ready', writable: true, value: defaults() });
   assert.ok(control(ui.render('plugins.bundle.config'), 'enhancedThinking'));
-  for (const field of ['claudeMode', 'weNeedToThinking', 'unlimitedTokens']) {
+  const fields = ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode'];
+  control(ui.render('plugins.bundle.config'), 'expandMode').props.onChange({ currentTarget: { checked: true } });
+  await tick();
+  for (const field of fields) {
     control(ui.render('plugins.bundle.config'), field).props.onChange({ currentTarget: { checked: true } });
     await tick();
-    assert.equal(control(ui.render(), field).props.checked, true);
+    assert.equal(control(ui.render(), field).props.checked, true, field);
   }
   ui.dispose();
   assert.equal(f.listeners.size, 0);

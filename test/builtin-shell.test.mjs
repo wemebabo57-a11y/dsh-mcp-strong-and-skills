@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, writeFile, symlink } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runBuiltinShell } from '../src/builtin-shell.mjs';
@@ -8,6 +9,17 @@ import { globFind } from '../src/shell/expand.mjs';
 
 async function makeRoot() {
   return mkdtemp(path.join(os.tmpdir(), 'dsh-builtin-'));
+}
+
+async function makeDirectoryLink(target, link) {
+  // Windows can briefly lock the junction being created during parallel tests.
+  for (let attempt = 0;; attempt++) {
+    try { return await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir'); }
+    catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EBUSY' || attempt === 3) throw error;
+      await delay(25 * 2 ** attempt);
+    }
+  }
 }
 
 test('builtin shell covers variables, pipes, redirects and builtins without a system shell', async () => {
@@ -47,6 +59,70 @@ test('builtin shell covers variables, pipes, redirects and builtins without a sy
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('builtin shell find -exec runs commands per file and batches plus', async () => {
+  const root = await makeRoot();
+  try {
+    await writeFile(path.join(root, 'a.txt'), 'A');
+    await writeFile(path.join(root, 'b.txt'), 'B');
+    const run = (command) => runBuiltinShell({ command, cwd: root, root, env: { ...process.env } });
+    const each = await run("find . -name '*.txt' -exec echo {} \\;");
+    assert.equal(each.exitCode, 0, each.stderr);
+    assert.deepEqual(each.stdout.trim().split(/\r?\n/).sort(), ['./a.txt', './b.txt']);
+    const batch = await run("find . -name '*.txt' -exec echo {} +");
+    assert.equal(batch.exitCode, 0, batch.stderr);
+    assert.deepEqual(batch.stdout.trim().split(/\s+/).sort(), ['./a.txt', './b.txt']);
+    const eachFailed = await run("find . -name '*.txt' -exec false {} \\; -print");
+    assert.equal(eachFailed.exitCode, 0, eachFailed.stderr);
+    assert.equal(eachFailed.stdout, '');
+    const alternative = await run("find . -name '*.txt' \\( -exec false {} \\; -o -print \\)");
+    assert.equal(alternative.exitCode, 0, alternative.stderr);
+    assert.equal(alternative.stdout, './a.txt\n./b.txt\n');
+    const batchFailed = await run("find . -name '*.txt' -exec false {} + -print");
+    assert.equal(batchFailed.exitCode, 1, batchFailed.stderr);
+    assert.equal(batchFailed.stdout, './a.txt\n./b.txt\n');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('builtin shell find -exec refuses external and async-only commands in an enforced sandbox', async (t) => {
+  const root = await makeRoot();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const filename = "space's-\u96ea-\u{1f642}.txt";
+  await writeFile(path.join(root, filename), 'sample');
+  let wraps = 0;
+  const sandbox = {
+    mode: 'read-only',
+    enforce: true,
+    wrap() { wraps += 1; throw new Error('unexpected external startup'); },
+  };
+  const run = (command) => runBuiltinShell({ command, cwd: root, root, env: { ...process.env }, sandbox });
+  const builtin = await run("find . -type f -exec printf '<%s>\n' {} +");
+  assert.equal(builtin.exitCode, 0, builtin.stderr);
+  assert.equal(builtin.stdout, '<./' + filename + '>\n');
+
+  for (const terminator of ['\\;', '+']) {
+    const denied = await run('find . -type f -exec node --version {} ' + terminator);
+    assert.equal(denied.exitCode, 1);
+    assert.equal(denied.stdout, '');
+    assert.match(denied.stderr, /find: -exec: node: .*沙箱/);
+  }
+  const wrapped = await run('find . -type f -exec command node --version {} \\;');
+  assert.equal(wrapped.exitCode, 1);
+  assert.equal(wrapped.stdout, '');
+  assert.match(wrapped.stderr, /find: -exec: command: .*synchronous/);
+  for (const wrapper of ['env', 'xargs']) {
+    const nested = await run('find . -type f -exec ' + wrapper + ' node --version {} \\;');
+    assert.equal(nested.exitCode, 1);
+    assert.equal(nested.stdout, '');
+    assert.match(nested.stderr, /find: -exec: node: .*沙箱/);
+  }
+  const skipped = await run("find . -name 'not-a-match' -exec node --version {} +");
+  assert.equal(skipped.exitCode, 0, skipped.stderr);
+  assert.equal(skipped.stderr, '');
+  assert.equal(wraps, 0);
 });
 
 test('builtin shell rejects paths outside the project and enforces timeouts', async () => {
@@ -142,7 +218,7 @@ test('builtin shell rejects reads and writes that escape through directory links
   try {
     await writeFile(path.join(outside, 'secret.txt'), 'OUTSIDE');
     const link = path.join(root, 'linked');
-    await symlink(outside, link, 'junction');
+    await makeDirectoryLink(outside, link);
     const run = (command) => runBuiltinShell({ command, cwd: root, root, env: { ...process.env } });
     const read = await run('cat linked/secret.txt');
     assert.equal(read.exitCode, 1);
@@ -194,7 +270,7 @@ test('builtin shell refuses writes through a final symlink to an outside file', 
     assert.equal(after.mode & 0o777, before.mode & 0o777);
 
     const dirLink = path.join(root, 'dirlink');
-    try { await symlink(outside, dirLink, 'junction'); }
+    try { await makeDirectoryLink(outside, dirLink); }
     catch (error) { t.skip('directory symlinks unavailable: ' + error.code); return; }
     const nestedLink = path.join(outside, 'nested-link.txt');
     await symlink(target, nestedLink, 'file');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DESKTOP_TOOL, runDesktopTool, closeDesktopSession } from '../src/desktop.mjs';
+import { DESKTOP_TOOL, runDesktopTool, closeDesktopSession, screenshotOptions } from '../src/desktop.mjs';
 import { validateArguments } from '../src/engine.mjs';
 
 const win32 = process.platform === 'win32';
@@ -24,12 +24,26 @@ test('desktop argument validation rejects unknown fields and out-of-range coordi
   }
 });
 
+test('desktop requests full-screen capture only when both selectors are omitted', () => {
+  assert.deepEqual(screenshotOptions({}), { fullScreen: true, target: '', hwnd: 0, quality: 82 });
+  assert.deepEqual(screenshotOptions({ target: 'Notepad', quality: 91 }), { fullScreen: false, target: 'Notepad', hwnd: 0, quality: 91 });
+  assert.equal(screenshotOptions({ hwnd: 42 }).fullScreen, false);
+  assert.equal(screenshotOptions({ target: '', hwnd: 42 }).hwnd, 42);
+  assert.equal(screenshotOptions({ target: '', hwnd: 42 }).fullScreen, false);
+  for (const target of ['', '\t ', '\u0085', ' \u0085\u00a0', '\ufeff']) {
+    assert.throws(() => screenshotOptions({ target }), { code: 'INVALID_ARGUMENTS', message: /不能留空/ });
+  }
+});
+
 test('desktop malformed actions fail before a PowerShell host is started', { skip: !win32 }, async () => {
   await assert.rejects(runDesktopTool({ action: 'move', x: 1 }), /x 和 y/);
   await assert.rejects(runDesktopTool({ action: 'drag', x: 1, y: 2, toX: 3 }), /x、y、toX、toY/);
   await assert.rejects(runDesktopTool({ action: 'press' }), /press 需要 key/);
   await assert.rejects(runDesktopTool({ action: 'activate' }), /target 或 hwnd/);
   await assert.rejects(runDesktopTool({ action: 'launch', path: 'relative.exe' }), /绝对路径/);
+  for (const target of ['', '  ', '\u0085']) {
+    await assert.rejects(runDesktopTool({ action: 'screenshot', target }), { code: 'INVALID_ARGUMENTS', message: /不能留空/ });
+  }
   await closeDesktopSession();
 });
 

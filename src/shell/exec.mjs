@@ -22,6 +22,17 @@ export { ShellExit, ShellBreak, ShellContinue, ShellReturn, ShellAbort };
 
 const DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin';
 const MAX_FUNCTION_DEPTH = 256;
+// These builtins run scripts or dispatch through the async executor.
+const ASYNC_ONLY_BUILTINS = new Set(['.', 'source', 'eval', 'command', 'builtin', 'exec']);
+
+function syncLaunchFailure(program, code, message) {
+  return { code, stdout: '', stderr: program + ': ' + message + '\n', launchFailed: true };
+}
+
+function coreutilsCommandResult(result) {
+  const { code, stdout: out, stderr: err, launchFailed } = result;
+  return launchFailed ? { code, out, err, launchFailed } : { code, out, err };
+}
 
 function now() { return Date.now(); }
 
@@ -377,10 +388,10 @@ export function createShell(options) {
 
   shell.execSync = function execSyncExternal(argv, inputText, extraEnv) {
     if (shell.confineExternal) {
-      return { code: 126, stdout: '', stderr: argv[0] + ': 沙箱模式下无法同步启动外部进程；请改用 command 或 exec\n' };
+      return syncLaunchFailure(argv[0], 126, '沙箱模式下无法同步启动外部进程；请在同步上下文之外使用 command 或 exec');
     }
     const resolved = resolveExternal(scope, argv[0]);
-    if (!resolved) return { code: 127, stdout: '', stderr: argv[0] + ': command not found\n' };
+    if (!resolved) return syncLaunchFailure(argv[0], 127, 'command not found');
     shell.check();
     const spawned = spawnArguments(resolved, argv[0], argv.slice(1));
     const env = Object.assign(exportEnv(scope), extraEnv || {});
@@ -403,7 +414,7 @@ export function createShell(options) {
         shell.aborted = 'timeout';
         throw new ShellAbort('timeout');
       }
-      return { code: 127, stdout: '', stderr: argv[0] + ': ' + result.error.message + '\n' };
+      return syncLaunchFailure(argv[0], 127, result.error.message);
     }
     if (shell.deadline && now() > shell.deadline) { shell.aborted = 'timeout'; throw new ShellAbort('timeout'); }
     return { code: result.status === null ? 1 : result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
@@ -531,8 +542,7 @@ export function createShell(options) {
     getVar(name) { return targetScope.getVar(name); },
     runCommand(commandArgv, restArgs, stdinText) {
       const argv = Array.isArray(commandArgv) ? commandArgv : [commandArgv].concat(restArgs || []);
-      const result = runCommandSync(targetScope, argv);
-      return { code: result.code, out: result.stdout, err: result.stderr };
+      return coreutilsCommandResult(runCommandSync(targetScope, argv));
     },
     shell,
   });
@@ -1056,8 +1066,7 @@ async function execBuiltinOrFunction(argv, scope, io, assigns) {
           scope.exported = new Set(Object.keys(envOverlay));
         }
         try {
-          const result = runCommandSync(scope, argv);
-          return { code: result.code, out: result.stdout, err: result.stderr };
+          return coreutilsCommandResult(runCommandSync(scope, argv));
         } finally {
           scope.exported = savedExported;
           for (const [key, value] of savedVars) {
@@ -1089,8 +1098,8 @@ export function runCommandSync(scope, argv) {
   if (!argv.length) return { code: 0, stdout: '', stderr: '' };
   const builtins = scope.shell ? scope.shell.builtins : null;
   if (builtins && builtins.has(argv[0])) {
-    if (scope.shell.confineExternal && (argv[0] === 'command' || argv[0] === 'exec')) {
-      return { code: 126, stdout: '', stderr: argv[0] + ': 沙箱模式下无法在同步上下文启动外部进程\n' };
+    if (ASYNC_ONLY_BUILTINS.has(argv[0])) {
+      return syncLaunchFailure(argv[0], 126, 'not supported in a synchronous context');
     }
     const chunks = [];
     const errChunks = [];
@@ -1116,6 +1125,7 @@ export function runCommandSync(scope, argv) {
   if (registry && registry.has(argv[0])) {
     const chunks = [];
     const errChunks = [];
+    let launchFailed = false;
     const ctx = {
       fs: scope.fs,
       scope,
@@ -1129,16 +1139,23 @@ export function runCommandSync(scope, argv) {
       runCommand(commandArgv, restArgs) {
         const argv = Array.isArray(commandArgv) ? commandArgv : [commandArgv].concat(restArgs || []);
         const result = runCommandSync(scope, argv);
-        return { code: result.code, out: result.stdout, err: result.stderr };
+        // Wrappers like xargs aggregate exit codes. Retain actual launch failures separately.
+        if (result.launchFailed) launchFailed = true;
+        return coreutilsCommandResult(result);
       },
       shell: scope.shell,
     };
     const result = registry.get(argv[0])(argv[0], argv.slice(), ctx);
     if (result && result.out) chunks.push(result.out);
     if (result && result.err) errChunks.push(result.err);
-    return { code: result && typeof result.code === 'number' ? result.code : 0, stdout: chunks.join(''), stderr: errChunks.join('') };
+    return {
+      code: result && typeof result.code === 'number' ? result.code : 0,
+      stdout: chunks.join(''),
+      stderr: errChunks.join(''),
+      ...(launchFailed || result?.launchFailed ? { launchFailed: true } : {}),
+    };
   }
-  if (!scope.shell) return { code: 127, stdout: '', stderr: argv[0] + ': command not found\n' };
+  if (!scope.shell) return syncLaunchFailure(argv[0], 127, 'command not found');
   return scope.shell.execSync(argv, '');
 }
 

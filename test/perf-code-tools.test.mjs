@@ -139,10 +139,10 @@ test('imports resolves hundreds of local specifiers without rescanning the inven
   const files = { 'src/index.ts': imports.join('\n') + '\n' };
   for (let index = 0; index < 100; index++) files['src/mod' + index + '.ts'] = 'export const value' + index + ' = ' + index + ';\n';
   const workspace = stub(files);
-  const { value, ms } = await timed(() => runCodeTool('strong_code', { action: 'imports', limit: 500 }, { workspace, config: { unlimitedTokens: true } }));
-  assert.equal(value.edges.length, 100);
+  const { value, ms } = await timed(() => runCodeTool('strong_code', { action: 'imports', limit: 80 }, { workspace, config: { maxOutputChars: 20000 } }));
+  assert.equal(value.edges.length, 80);
   assert.equal(value.staticImports, 100);
-  assert.equal(value.truncated, false);
+  assert.equal(value.truncated, true);
   for (const [index, edge] of value.edges.entries()) {
     assert.equal(edge.to, 'src/mod' + index + '.ts');
     assert.equal(edge.status, 'resolved');

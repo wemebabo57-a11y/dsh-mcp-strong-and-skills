@@ -93,10 +93,10 @@ test('project cards are directory-specific, available in every fresh prompt, and
   assert.equal(budgetReport(config, { root: paths.a }).residentTools, 6);
 });
 
-test('knowledge results retain their own small budget even when unlimited mode is enabled', async t => {
+test('knowledge results retain their own small budget under the normal output cap', async t => {
   const { paths, config } = await fixture(t);
-  const engine = new StrongEngine(paths.a, { ...config, unlimitedTokens: true });
-  const result = await engine.call('strong_context', { action: 'knowledge', path: 'a-only/a.md', limit: 5000 });
+  const engine = new StrongEngine(paths.a, config);
+  const result = await engine.call('strong_context', { action: 'knowledge', path: 'a-only/a.md', limit: 200 });
   assert.ok(JSON.stringify(result).length <= 6000);
   assert.equal(result.truncated, true);
 });

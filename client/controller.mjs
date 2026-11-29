@@ -5,7 +5,7 @@ export const SETTINGS_PACKAGE = 'dsh-strong-skills';
 export const SETTINGS_FIELDS = Object.freeze([
   'enhancedThinking', 'thinkingLevel', 'clarification', 'modelPreset', 'toolSet',
   'webTool', 'webAllowPrivate', 'browseTool', 'desktopTool', 'ptcMode', 'browserPath',
-  'claudeMode', 'weNeedToThinking', 'unlimitedTokens',
+  'claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode',
   'shellTool', 'shellBackend', 'shellPath', 'wslDistro',
   'profile', 'allowBrandColors', 'brandIntent', 'maxOutputChars', 'maxFiles',
   'maxFileBytes', 'maxSkillLoads',
@@ -37,7 +37,7 @@ const PROFILE_LIMITS = Object.freeze({
 /** Config's optional limit overrides inherit their runtime defaults from the selected profile. */
 function displaySettings(value) {
   if (value === undefined) return undefined;
-  const defaults = { ...PROFILE_LIMITS[value.profile ?? 'balanced'], maxFileBytes: 262144, claudeMode: false, weNeedToThinking: false, unlimitedTokens: false, knowledgeConfig: '', shellTool: false, shellBackend: 'auto', shellPath: '', wslDistro: '', webTool: true, webAllowPrivate: false, browseTool: 'auto', desktopTool: false, ptcMode: 'auto', browserPath: '' };
+  const defaults = { ...PROFILE_LIMITS[value.profile ?? 'balanced'], maxFileBytes: 262144, claudeMode: false, expandMode: false, planMode: false, reviewMode: false, exploreMode: false, knowledgeConfig: '', shellTool: false, shellBackend: 'auto', shellPath: '', wslDistro: '', webTool: true, webAllowPrivate: false, browseTool: 'auto', desktopTool: false, ptcMode: 'auto', browserPath: '' };
   if (value.shellTool === undefined && value.bashTool === true) defaults.shellTool = true;
   const resolved = { ...value };
   for (const [field, fallback] of Object.entries(defaults)) {
@@ -48,7 +48,7 @@ function displaySettings(value) {
 
 export function validateSetting(field, value) {
   if (!SETTINGS_FIELDS.includes(field)) throw new TypeError(`Unknown setting: ${field}`);
-  if (['enhancedThinking', 'allowBrandColors', 'claudeMode', 'weNeedToThinking', 'unlimitedTokens', 'shellTool', 'webTool', 'webAllowPrivate', 'desktopTool'].includes(field)) {
+  if (['enhancedThinking', 'allowBrandColors', 'claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode', 'shellTool', 'webTool', 'webAllowPrivate', 'desktopTool'].includes(field)) {
     if (typeof value !== 'boolean') throw new TypeError(`${field} must be boolean`);
   } else if (field === 'knowledgeConfig') {
     parseKnowledgeConfig(value);

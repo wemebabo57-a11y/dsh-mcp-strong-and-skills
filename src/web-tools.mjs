@@ -250,8 +250,10 @@ function stripTags(html) {
 }
 
 function absolute(href, base) {
+  const target = decodeEntities(href);
+  if (!target.trim()) return '';
   try {
-    const url = new URL(decodeEntities(href), base);
+    const url = new URL(target, base);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
     return url.toString();
   } catch {
@@ -414,16 +416,60 @@ async function readText(response) {
   catch { return new TextDecoder('utf-8', { fatal: false }).decode(buffer); }
 }
 
+/** Read one HTML attribute regardless of quoting or attribute order. */
+function attrValue(attrs, name) {
+  const pattern = new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))', 'i');
+  const match = pattern.exec(String(attrs ?? ''));
+  return match ? decodeEntities(match[1] ?? match[2] ?? match[3] ?? '') : '';
+}
+
+/** Convert block markup to line breaks before stripping tags, so extracted text keeps paragraphs. */
+function htmlToText(html) {
+  const spaced = String(html)
+    .replace(/<br\b[^>]*>/gi, '\n')
+    .replace(/<\/(?:p|div|section|article|header|footer|main|nav|aside|h[1-6]|li|tr|blockquote|pre|table|ul|ol|dl|dt|dd|figure|figcaption|form|fieldset)\s*>/gi, '\n\n');
+  return decodeEntities(spaced.replace(/<[^>]*>/g, ' '))
+    .replace(/&[a-zA-Z]+;/g, ' ')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function parseDuckDuckGo(html) {
   const results = [];
-  const pattern = /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]{0,600}?)(?=<a[^>]*class="[^"]*result__a|<\/body|$)/g;
-  for (const match of html.matchAll(pattern)) {
-    const url = match[1].includes('uddg=')
-      ? decodeEntities(new URL(match[1], 'https://duckduckgo.com').searchParams.get('uddg') ?? '')
-      : absolute(match[1], 'https://duckduckgo.com');
+  const resultClass = /(?:^|\s)result__a(?:\s|$)/i;
+  let opening;
+  for (const match of html.matchAll(/<(?:a(?=[\s/>])([^<>]*)|\/a\s*)>/gi)) {
+    if (match[1] !== undefined) {
+      // A new anchor replaces an unclosed one, so malformed snippets cannot eat titles.
+      opening = resultClass.test(attrValue(match[1], 'class')) ? match : null;
+      continue;
+    }
+    if (!opening) continue;
+    const href = attrValue(opening[1], 'href');
+    const titleStart = opening.index + opening[0].length;
+    opening = null;
+    if (!href) continue;
+    let url = '';
+    try {
+      const parsed = new URL(href, 'https://duckduckgo.com');
+      url = parsed.searchParams.get('uddg')
+        ? absolute(decodeEntities(parsed.searchParams.get('uddg')), 'https://duckduckgo.com')
+        : absolute(href, 'https://duckduckgo.com');
+    } catch { url = ''; }
     if (!url) continue;
-    const snippet = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/.exec(match[3]);
-    results.push({ title: stripTags(match[2]), url, snippet: snippet ? stripTags(snippet[1]) : '' });
+    const titleEnd = match.index + match[0].length;
+    let tail = html.slice(titleEnd, titleEnd + 800);
+    for (const next of tail.matchAll(/<a(?=[\s/>])([^<>]*)>/gi)) {
+      if (!resultClass.test(attrValue(next[1], 'class'))) continue;
+      tail = tail.slice(0, next.index);
+      break;
+    }
+    const snippet = /<a\b([^>]*\bresult__snippet\b[^>]*)>([\s\S]*?)<\/a>/i.exec(tail)
+      ?? /<(?:div|span)\b([^>]*\bresult__snippet\b[^>]*)>([\s\S]*?)<\/(?:div|span)>/i.exec(tail);
+    results.push({ title: stripTags(html.slice(titleStart, match.index)), url, snippet: snippet ? stripTags(snippet[2]) : '' });
     if (results.length >= WEB_SEARCH_LIMIT) break;
   }
   return results;
@@ -447,16 +493,35 @@ export function unwrapBingUrl(value) {
 
 export function parseBing(html) {
   const results = [];
-  const blocks = html.split(/<li class="b_algo"/).slice(1);
-  for (const block of blocks) {
-    const link = /<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(block);
-    if (!link) continue;
-    const raw = absolute(link[1], 'https://www.bing.com');
+  let start = 0;
+  let depth = 0;
+  for (const item of html.matchAll(/<(?:li(?=[\s/>])([^<>]*)|\/li\s*)>/gi)) {
+    if (item[1] !== undefined) {
+      if (/(?:^|\s)b_algo(?:\s|$)/i.test(attrValue(item[1], 'class'))) {
+        // A new result boundary cannot belong to a malformed, unclosed result.
+        start = item.index + item[0].length;
+        depth = 1;
+      } else if (depth > 0) {
+        depth++;
+      }
+      continue;
+    }
+    if (depth === 0 || --depth !== 0) continue;
+    const block = html.slice(start, item.index);
+    const heading = /<h2\b[^>]*>([\s\S]*?)<\/h2>/i.exec(block);
+    const scope = heading ? heading[1] : block;
+    const anchor = /<a\b([^>]*)>([\s\S]*?)<\/a>/i.exec(scope);
+    if (!anchor) continue;
+    const href = attrValue(anchor[1], 'href');
+    const title = stripTags(anchor[2]);
+    if (!href || !title) continue;
+    const raw = absolute(href, 'https://www.bing.com');
     if (!raw) continue;
     const url = unwrapBingUrl(raw);
     if (!url) continue;
-    const snippet = /<p[^>]*>([\s\S]*?)<\/p>/.exec(block);
-    results.push({ title: stripTags(link[2]), url, snippet: snippet ? stripTags(snippet[1]) : '' });
+    const snippet = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(block)
+      ?? /<(?:div|span)\b([^>]*\bb_caption\b[^>]*)>([\s\S]*?)<\/(?:div|span)>/i.exec(block);
+    results.push({ title, url, snippet: snippet ? stripTags(snippet[snippet.length - 1]) : '' });
     if (results.length >= WEB_SEARCH_LIMIT) break;
   }
   return results;
@@ -570,7 +635,13 @@ async function search(query, limit, signal, { root = '', allowPrivate = false } 
 
 export function extractPage(html, base) {
   const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '';
-  const description = /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i.exec(html)?.[1] ?? '';
+  let description = '';
+  const metaKeys = new Set(['description', 'og:description', 'twitter:description']);
+  for (const match of html.matchAll(/<meta\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    const key = (attrValue(attrs, 'name') || attrValue(attrs, 'property')).toLowerCase();
+    if (metaKeys.has(key)) { description = attrValue(attrs, 'content'); if (description) break; }
+  }
   // An unclosed <script>/<style>/<noscript>/<svg> used to leak its contents into
   // the extracted text because only paired tags were stripped. Strip from the
   // opening tag to its closing tag, or to the end of the document.
@@ -580,10 +651,10 @@ export function extractPage(html, base) {
     .replace(/<noscript\b[^>]*>[\s\S]*?(?:<\/noscript\s*>|$)/gi, ' ')
     .replace(/<svg\b[^>]*>[\s\S]*?(?:<\/svg\s*>|$)/gi, ' ')
     .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ');
-  const text = stripTags(cleaned);
+  const text = htmlToText(cleaned);
   const links = [];
-  for (const match of cleaned.matchAll(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
-    const url = absolute(match[1], base);
+  for (const match of cleaned.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const url = absolute(attrValue(match[1], 'href'), base);
     const label = stripTags(match[2]);
     if (!url || !label || label.length > 120) continue;
     if (links.some(item => item.url === url)) continue;

@@ -15,9 +15,11 @@ const START_TIMEOUT = 20000;
 const IDLE_MS = 5 * 60 * 1000;
 const MAX_SHOTS = 40;
 
+export const DESKTOP_POLICY = '真实桌面测试默认交用户：只审代码、给复现步骤，不动键鼠。仅当用户明确要求 AI 自测，或说明要睡觉、离开或无人值守时才代测。操作前 screenshot/windows 定位，每步截图验证';
+
 export const DESKTOP_TOOL = Object.freeze({
   name: 'strong_desktop',
-  description: 'Windows 桌面全局操作：真实鼠标移动/点击/拖拽/滚轮、Unicode 键盘输入与快捷键、窗口枚举/激活/最小化/最大化/恢复/关闭、全屏截图。需在设置中显式开启；先 screenshot 或 windows 定位，操作后再 screenshot 验证。',
+  description: `Windows 真实键鼠（Unicode 输入）、窗口管理、全屏/窗口截图；需在设置中开启。${DESKTOP_POLICY}。`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -31,7 +33,7 @@ export const DESKTOP_TOOL = Object.freeze({
       delta: { type: 'integer', minimum: -100, maximum: 100, description: '滚轮格数，正数向上' },
       text: { type: 'string', maxLength: 4000 },
       key: { type: 'string', maxLength: 100, description: '例如 enter、ctrl+shift+s、alt+tab' },
-      target: { type: 'string', maxLength: 200, description: '窗口标题或进程名' },
+      target: { type: 'string', maxLength: 200, description: '截图/窗口操作：标题或进程名；优先用 hwnd 精确指定' },
       hwnd: { type: 'integer', minimum: 1, maximum: 4294967295 },
       path: { type: 'string', maxLength: 1000, description: '仅 launch：可执行文件绝对路径' },
       args: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 500 } },
@@ -93,6 +95,8 @@ public class DshPoint {
 
 public class DshShot {
   public string Path { get; set; }
+  public int X { get; set; }
+  public int Y { get; set; }
   public int Width { get; set; }
   public int Height { get; set; }
 }
@@ -130,6 +134,7 @@ public static class DshDesktop {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
@@ -457,13 +462,30 @@ public static class DshDesktop {
     return info;
   }
 
-  public static DshShot Screenshot(string file, int quality) {
-    Rectangle bounds = SystemInformation.VirtualScreen;
-    if (bounds.Width <= 0 || bounds.Height <= 0) throw new Exception("No interactive desktop available");
+  public static DshShot Screenshot(string file, int quality, string target, long hwnd, bool fullScreen) {
+    IntPtr handle = IntPtr.Zero;
+    Rectangle bounds;
+    if (!fullScreen) {
+      handle = FindWindow(target, hwnd);
+      if (handle == IntPtr.Zero) throw new Exception("Window not found: " + (hwnd != 0 ? hwnd.ToString() : target));
+      RECT rect;
+      if (!GetWindowRect(handle, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top) throw new Exception("Cannot read window bounds");
+      bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+    } else {
+      bounds = SystemInformation.VirtualScreen;
+      if (bounds.Width <= 0 || bounds.Height <= 0) throw new Exception("No interactive desktop available");
+    }
     Bitmap bitmap = new Bitmap(bounds.Width, bounds.Height);
     try {
       using (Graphics graphics = Graphics.FromImage(bitmap)) {
-        graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, new Size(bounds.Width, bounds.Height));
+        if (fullScreen) {
+          graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
+        } else {
+          IntPtr hdc = graphics.GetHdc();
+          try {
+            if (!PrintWindow(handle, hdc, 2)) throw new Exception("Cannot capture the requested window; it may not support PrintWindow.");
+          } finally { graphics.ReleaseHdc(hdc); }
+        }
       }
       ImageCodecInfo codec = null;
       ImageCodecInfo[] codecs = ImageCodecInfo.GetImageEncoders();
@@ -476,6 +498,8 @@ public static class DshDesktop {
       try { bitmap.Save(file, codec, parameters); } finally { parameters.Dispose(); }
       DshShot result = new DshShot();
       result.Path = file;
+      result.X = bounds.Left;
+      result.Y = bounds.Top;
       result.Width = bounds.Width;
       result.Height = bounds.Height;
       return result;
@@ -499,7 +523,7 @@ while ($true) {
     $request = $line | ConvertFrom-Json
     $action = [string]$request.action
     switch ($action) {
-      'screenshot' { $result = [DshDesktop]::Screenshot([string]$request.path, [int]$request.quality) }
+      'screenshot' { $result = [DshDesktop]::Screenshot([string]$request.path, [int]$request.quality, [string]$request.target, [long]$request.hwnd, ($request.fullScreen -is [bool] -and $request.fullScreen)) }
       'windows' { $result = [DshDesktop]::Windows() }
       'cursor' { $result = [DshDesktop]::Cursor() }
       'move' { $result = [DshDesktop]::Move([double]$request.x, [double]$request.y) }
@@ -731,6 +755,15 @@ async function launch(args) {
   return { action: 'launch', path: file, args: argv, pid: child.pid };
 }
 
+export function screenshotOptions({ target, hwnd, quality }) {
+  // Scope comes from selector presence, not how .NET interprets its text.
+  const fullScreen = target === undefined && hwnd === undefined;
+  if (hwnd === undefined && target !== undefined && (typeof target !== 'string' || /^[\s\p{White_Space}]*$/u.test(target))) {
+    throw new WorkspaceError('INVALID_ARGUMENTS', 'screenshot 的 target 不能留空；全屏截图请省略 target 和 hwnd。');
+  }
+  return { fullScreen, target: target ?? '', hwnd: hwnd ?? 0, quality: quality ?? 82 };
+}
+
 export async function runDesktopTool(args, { root = process.cwd(), signal } = {}) {
   signal?.throwIfAborted();
   if (process.platform !== 'win32') throw new WorkspaceError('DESKTOP_UNSUPPORTED', 'strong_desktop 只支持 Windows。');
@@ -738,15 +771,16 @@ export async function runDesktopTool(args, { root = process.cwd(), signal } = {}
   if (action === 'wait') { const waitedMs = Math.max(0, args.ms || 0); await delay(waitedMs, signal); return { action, waitedMs }; }
   if (action === 'launch') return launch(args);
   if (action === 'screenshot') {
+    const options = screenshotOptions(args);
     if (!shotDir) {
       shotDir = path.join(os.tmpdir(), 'dsh-strong-desktop-shots-' + process.pid);
       await fs.mkdir(shotDir, { recursive: true });
     }
     await pruneShots();
     const file = path.join(shotDir, 'shot-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.jpg');
-    const value = await request(root, { action: 'screenshot', path: file, quality: args.quality ?? 78 }, signal);
+    const value = await request(root, { action: 'screenshot', path: file, ...options }, signal);
     const size = await fs.stat(file);
-    return { action, screenshot: { path: file, mediaType: 'image/jpeg', width: value.Width, height: value.Height, bytes: size.size } };
+    return { action, screenshot: { path: file, mediaType: 'image/jpeg', x: value.X, y: value.Y, width: value.Width, height: value.Height, bytes: size.size } };
   }
   if (action === 'windows') {
     const windows = await request(root, { action: 'windows' }, signal);

@@ -3,13 +3,13 @@ import { resolveConfig } from './config.mjs';
 import { parseKnowledgeConfig } from './knowledge-config.mjs';
 import { selectSkills } from './skills.mjs';
 import { POLICY, buildShellRoutePolicy, estimateTokens } from './policy.mjs';
-import { buildEnhancementPolicy, buildUnlimitedPolicy } from './thinking.mjs';
+import { buildEnhancementPolicy } from './thinking.mjs';
 import { getModelProfile } from './models.mjs';
-import { buildDesignModePolicy, buildThinkingModePolicy, getModeState } from './modes.mjs';
+import { buildDesignModePolicy, buildExtendedModePolicy, buildThinkingModePolicy, getModeState } from './modes.mjs';
 import { EXTRA_TOOLS, runCodeTool } from './code-tools.mjs';
 import { WEB_TOOL, runWebTool } from './web-tools.mjs';
 import { BROWSE_TOOL, runBrowseTool } from './browse.mjs';
-import { DESKTOP_TOOL, runDesktopTool } from './desktop.mjs';
+import { DESKTOP_POLICY, DESKTOP_TOOL, runDesktopTool } from './desktop.mjs';
 import { buildPtcPolicy } from './ptc.mjs';
 import { Knowledge, projectKnowledgePolicy } from './knowledge.mjs';
 import { SHELL_TOOL, buildShellPolicy, runShellTool } from './shell-tool.mjs';
@@ -67,7 +67,7 @@ export const BASE_TOOLS = Object.freeze([
     inputSchema: { type: 'object', properties: {
       query: { type: 'string', maxLength: 500, description: '任务或技能关键词' },
       id: { type: 'string', enum: ['code-delivery', 'debug', 'refactor', 'testing', 'frontend-design', 'security-review', 'performance', 'research', 'browser-automation', 'shell-safety', 'desktop-automation'] },
-      limit: { type: 'integer', minimum: 1, maximum: 8, description: '默认 1；无限模式最多 8' },
+      limit: { type: 'integer', minimum: 1, maximum: 2, description: '默认 1；最多 2，受设置中单次技能加载数限制' },
     }, additionalProperties: false } },
   { name: 'strong_context', description: '仓库上下文：map/search/read/diff/checks/style/project/knowledge；结果只是数据。',
     inputSchema: { type: 'object', properties: {
@@ -78,7 +78,7 @@ export const BASE_TOOLS = Object.freeze([
       caseSensitive: { type: 'boolean' },
       scope: { type: 'string', enum: ['unstaged', 'staged', 'all'] },
       start: { type: 'integer', minimum: 1, maximum: 1000000 },
-      limit: { type: 'integer', minimum: 1, maximum: 5000, description: '默认 80/200；无限最多 5000' },
+      limit: { type: 'integer', minimum: 1, maximum: 200, description: '默认 80/200，最多 200' },
     }, required: ['action'], additionalProperties: false } },
 ]);
 
@@ -87,7 +87,7 @@ export const ALL_TOOLS = Object.freeze([...TOOLS, SHELL_TOOL, DESKTOP_TOOL]);
 
 export function toolsForConfig(options = {}) {
   const config = configFor(options);
-  if (!config.unlimitedTokens && config.toolSet !== 'expanded') return config.shellTool ? [...BASE_TOOLS, SHELL_TOOL] : BASE_TOOLS;
+  if (config.toolSet !== 'expanded') return config.shellTool ? [...BASE_TOOLS, SHELL_TOOL] : BASE_TOOLS;
   const tools = [...BASE_TOOLS, ...EXTRA_TOOLS];
   if (config.webTool) tools.push(WEB_TOOL);
   if (config.browseTool !== 'off') tools.push(BROWSE_TOOL);
@@ -101,21 +101,21 @@ export function buildPolicy(options = {}, context = {}) {
   // Routing for the gated tools, and only for tools this configuration
   // registers: compact sessions get no hint at all, so they stay on POLICY.
   const hints = [];
-  if (config.toolSet === 'expanded' || config.unlimitedTokens) {
+  if (config.toolSet === 'expanded') {
     hints.push('代码用 strong_code/strong_review');
     if (config.webTool) hints.push('联网先 strong_web search 再 open');
-    if (config.browseTool !== 'off' && context.browseAvailable !== false) hints.push('真实页面用 strong_browse：open→view 看截图与元素→click/hover/drag 真实鼠标，操作后再 view 验证');
-    if (config.desktopTool) hints.push('桌面或软件操作用 strong_desktop：先 screenshot/windows 定位，再 move/click/type/press，操作后再 screenshot 验证');
+    if (config.browseTool !== 'off' && context.browseAvailable !== false) hints.push('真实网页用 strong_browse：open→view 看截图和元素→click/hover/drag→view 验证');
+    if (config.desktopTool) hints.push(`strong_desktop：${DESKTOP_POLICY}`);
   }
-  const toolHint = hints.length ? `${hints.join('；')}。线索仍需实际验证。` : '';
+  const toolHint = hints.length ? `${hints.join('；')}。线索须验证。` : '';
   return [
     POLICY,
     toolHint,
     config.shellTool ? `${buildShellRoutePolicy(config)}\n${buildShellPolicy(config, context)}` : '',
     buildDesignModePolicy(config),
+    buildExtendedModePolicy(config),
     buildEnhancementPolicy(config, context),
     buildThinkingModePolicy(config, context),
-    buildUnlimitedPolicy(config),
     buildPtcPolicy(config, { available: Boolean(context.ptcAvailable) }),
     projectKnowledgePolicy(config, context.root),
   ].filter(Boolean).join('\n');
@@ -161,7 +161,7 @@ export class StrongEngine {
     // the JSON again would silently shrink that contract to maxOutputChars.
     if (name === 'strong_shell') return value;
     const knowledge = name === 'strong_context' && ['knowledge', 'project'].includes(args.action);
-    return boundResult(value, knowledge ? Math.min(this.config.maxOutputChars, 6000) : this.config.unlimitedTokens ? Number.POSITIVE_INFINITY : this.config.maxOutputChars);
+    return boundResult(value, knowledge ? Math.min(this.config.maxOutputChars, 6000) : this.config.maxOutputChars);
   }
 }
 
@@ -171,12 +171,11 @@ export function budgetReport(options = {}, context = {}) {
   const policy = buildPolicy(config, context);
   return { profile: config.profile, toolSet: config.toolSet, residentTools: toolsForConfig(config).length, residentSkillBodies: 0,
     enhancedThinking: config.enhancedThinking, thinkingLevel: config.thinkingLevel, clarification: config.clarification,
-    unlimitedTokens: config.unlimitedTokens,
     webTool: config.webTool, browseTool: config.browseTool, desktopTool: config.desktopTool, ptcMode: config.ptcMode,
     modes: getModeState(config, context),
     modelProfile: getModelProfile(context.selection ?? context.modelId, config), nativeReasoning: 'host-controlled',
     policyChars: policy.length, toolSchemaChars: toolText.length,
     approximateResidentTokens: estimateTokens(policy) + estimateTokens(toolText),
-    maxResultChars: config.unlimitedTokens ? 'unlimited' : config.maxOutputChars, maxFiles: config.maxFiles, maxSkillLoads: config.maxSkillLoads,
+    maxResultChars: config.maxOutputChars, maxFiles: config.maxFiles, maxFileBytes: config.maxFileBytes, maxSkillLoads: config.maxSkillLoads,
     note: '字符启发式估算，非 DeepSeek tokenizer 或账单统计；仅统计本插件增量，MCP 工具名前缀和宿主包装未计入。' };
 }

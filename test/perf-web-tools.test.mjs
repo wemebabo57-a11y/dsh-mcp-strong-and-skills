@@ -201,43 +201,39 @@ test('a normalized search cache hit skips the engines', async (t) => {
   });
 });
 
-test('open and search entries expire after the TTL and hits do not extend it', async () => {
-  const realNow = Date.now;
-  let skew = 0;
+test('open and search entries expire after the TTL and hits do not extend it', async (t) => {
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => now);
   let version = 'v1';
   let openCalls = 0;
   let searchCalls = 0;
-  Date.now = () => realNow() + skew;
-  try {
-    await withFetch(async url => {
-      if (String(url).includes('duckduckgo')) {
-        searchCalls++;
-        return htmlResponse(DDG);
-      }
-      openCalls++;
-      return htmlResponse('<html><head><title>' + version + '</title></head><body>' + version + ' body</body></html>', { url: String(url) });
-    }, async () => {
-      assert.equal((await timeOpen('http://127.0.0.1/ttl')).result.title, 'v1');
-      skew = WEB_CACHE_TTL_MS - 1;
-      assert.equal((await timeOpen('http://127.0.0.1/ttl')).result.title, 'v1');
-      assert.equal(openCalls, 1, 'still inside the TTL');
-      // A hit at TTL-1 must not have refreshed the timestamp: at TTL+1 the page is stale.
-      skew = WEB_CACHE_TTL_MS + 1;
-      version = 'v2';
-      assert.equal((await timeOpen('http://127.0.0.1/ttl')).result.title, 'v2');
-      assert.equal(openCalls, 2, 'expired entries are refetched');
+  await withFetch(async url => {
+    if (String(url).includes('duckduckgo')) {
+      searchCalls++;
+      return htmlResponse(DDG);
+    }
+    openCalls++;
+    return htmlResponse('<html><head><title>' + version + '</title></head><body>' + version + ' body</body></html>', { url: String(url) });
+  }, async () => {
+    assert.equal((await timeOpen('http://127.0.0.1/ttl')).result.title, 'v1');
+    now += WEB_CACHE_TTL_MS - 1;
+    assert.equal((await timeOpen('http://127.0.0.1/ttl')).result.title, 'v1');
+    assert.equal(openCalls, 1, 'still inside the TTL');
+    // A hit at TTL-1 must not have refreshed the timestamp: at TTL+1 the page is stale.
+    now += 2;
+    version = 'v2';
+    assert.equal((await timeOpen('http://127.0.0.1/ttl')).result.title, 'v2');
+    assert.equal(openCalls, 2, 'expired entries are refetched');
 
-      await runWebTool({ action: 'search', query: 'ttl search' }, ALLOW);
-      assert.equal(searchCalls, 1);
-      await runWebTool({ action: 'search', query: 'TTL  search' }, ALLOW);
-      assert.equal(searchCalls, 1, 'normalized hit inside the TTL');
-      skew = 2 * WEB_CACHE_TTL_MS + 2;
-      await runWebTool({ action: 'search', query: 'ttl search' }, ALLOW);
-      assert.equal(searchCalls, 2, 'search entries expire too');
-    });
-  } finally {
-    Date.now = realNow;
-  }
+    await runWebTool({ action: 'search', query: 'ttl search' }, ALLOW);
+    assert.equal(searchCalls, 1);
+    now += WEB_CACHE_TTL_MS - 1;
+    await runWebTool({ action: 'search', query: 'TTL  search' }, ALLOW);
+    assert.equal(searchCalls, 1, 'normalized hit inside the TTL');
+    now += 2;
+    await runWebTool({ action: 'search', query: 'ttl search' }, ALLOW);
+    assert.equal(searchCalls, 2, 'search entries expire without refreshing on hit');
+  });
 });
 
 test('open cache evicts the least recently used entry at its entry cap', async () => {

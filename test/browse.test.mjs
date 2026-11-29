@@ -12,6 +12,8 @@ test('strong_browse schema stays compact and action-oriented', () => {
   assert.equal(BROWSE_TOOL.inputSchema.properties.fullPage.type, 'boolean');
   assert.deepEqual(BROWSE_TOOL.inputSchema.properties.button.enum, ['left', 'right', 'middle']);
   assert.equal(BROWSE_TOOL.inputSchema.properties.clickCount.maximum, 3);
+  assert.equal(BROWSE_TOOL.inputSchema.properties.quality.minimum, 30);
+  assert.equal(BROWSE_TOOL.inputSchema.properties.quality.maximum, 95);
   assert.match(BROWSE_TOOL.description, /真实鼠标/);
   assert.match(BROWSE_TOOL.description, /截图/);
   assert.equal(BROWSE_TOOL.inputSchema.additionalProperties, false);

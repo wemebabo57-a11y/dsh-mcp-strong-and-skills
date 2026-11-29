@@ -31,6 +31,7 @@ export const BROWSE_TOOL = Object.freeze({
       ms: { type: 'integer', minimum: 0, maximum: 30000 },
       fullPage: { type: 'boolean' },
       maxChars: { type: 'integer', minimum: 500, maximum: 20000 },
+      quality: { type: 'integer', minimum: 30, maximum: 95 },
     },
     required: ['action'],
     additionalProperties: false,
@@ -556,6 +557,7 @@ async function typeText(cdp, selector, index, text) {
 async function runAction(session, args, signal) {
   const action = args.action;
   const maxChars = Math.min(Math.max(Number(args.maxChars ?? 4000) || 4000, 500), 20000);
+  const quality = Math.min(Math.max(Math.round(Number(args.quality ?? 82) || 82), 30), 95);
   if (action === 'close') {
     return { action, closed: true };
   }
@@ -581,13 +583,13 @@ async function runAction(session, args, signal) {
   if (action === 'view') {
     const state = await evaluate(session.cdp, PAGE_STATE);
     const elements = await evaluate(session.cdp, INTERACTIVE_STATE).catch(() => []);
-    const image = await shot(session.cdp, session, args.fullPage === true, { format: 'jpeg', quality: 78 });
+    const image = await shot(session.cdp, session, args.fullPage === true, { format: 'jpeg', quality });
     const body = clip(state.text, maxChars);
     return { action, url: state.url, title: state.title, text: body.text, truncated: body.truncated, elements, screenshot: image, note: '已返回页面截图：' + image.path };
   }
   if (action === 'screenshot') {
     const state = await evaluate(session.cdp, PAGE_STATE);
-    const image = await shot(session.cdp, session, args.fullPage === true);
+    const image = await shot(session.cdp, session, args.fullPage === true, { format: 'jpeg', quality });
     return { action, url: state.url, title: state.title, screenshot: image, note: '截图已保存：' + image.path };
   }
   if (action === 'click') {

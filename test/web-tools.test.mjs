@@ -183,14 +183,77 @@ test('search and page parsers handle fixture markup without leaking scripts', ()
   assert.equal(duck[0].title, 'Title One');
   assert.equal(duck[0].snippet, 'Snippet & more');
   assert.match(duck[0].url, /^https:\/\/example\.com\/a/);
+  const duckReordered = parseDuckDuckGo('<a href="https://example.com/b" class="result__a">B</a><div data-x="1" class="result__snippet extra">Deep <b>snippet</b></div>');
+  assert.deepEqual(duckReordered[0], { title: 'B', url: 'https://example.com/b', snippet: 'Deep snippet' });
   const bing = parseBing('<li class="b_algo"><h2><a href="/x">Bing <b>One</b></a></h2><p>Snippet</p></li>');
   assert.deepEqual(bing[0], { title: 'Bing One', url: 'https://www.bing.com/x', snippet: 'Snippet' });
-  const page = extractPage('<title>Page</title><meta name="description" content="Desc"><script>secret()</script><style>.x{}</style><p>Hello &amp; world</p><a href="/next">Next</a>', 'https://example.com/base');
+  const bingReordered = parseBing("<li data-x='1' class='b_algo wide'><h2 class='x'><a class='title' href='/y'>Bing Two</a></h2><div class='b_caption'><p>Second</p></div></li>");
+  assert.deepEqual(bingReordered[0], { title: 'Bing Two', url: 'https://www.bing.com/y', snippet: 'Second' });
+  const page = extractPage('<title>Page</title><meta content="Desc" name="description"><meta content="OG Desc" property="og:description"><script>secret()</script><style>.x{}</style><p>Hello &amp; world</p><p>Second paragraph</p><a href="/next">Next</a>', 'https://example.com/base');
   assert.equal(page.title, 'Page');
   assert.equal(page.description, 'Desc');
   assert.equal(page.text.includes('secret'), false);
-  assert.equal(page.text.includes('Hello & world'), true);
+  assert.equal(page.text.includes('Hello & world\n\nSecond paragraph'), true);
   assert.deepEqual(page.links, [{ text: 'Next', url: 'https://example.com/next' }]);
+});
+
+test('page extraction omits anchors without a usable href', () => {
+  const page = extractPage([
+    '<a name="section">Named anchor</a>',
+    '<a href="">Empty href</a><a href=" &#9; ">Blank href</a>',
+    '<a href="https://[">Invalid URL</a><a href="javascript:void(0)">Unsupported URL</a>',
+    '<A HREF=/next?x=1&amp;y=2>Next</A><a href="#section">Section</a>',
+  ].join(''), 'https://example.com/current');
+  assert.deepEqual(page.links, [
+    { text: 'Next', url: 'https://example.com/next?x=1&y=2' },
+    { text: 'Section', url: 'https://example.com/current#section' },
+  ]);
+  assert.match(page.text, /Named anchor/);
+});
+
+test('DuckDuckGo snippets stay with their own result even at malformed boundaries', () => {
+  const html = [
+    '<a class="result__a" href="/first">First</a>',
+    '<A HREF="/second" CLASS="extra result__a">Second</A>',
+    '<div class="result__snippet">Second snippet</div>',
+    '<a class="result__a" href="/third">Third</a>',
+    '<a class="result__snippet">Unclosed snippet',
+    '<a class="result__a" href="https://[">Bad URL</a>',
+    '<a class="result__snippet">Bad URL snippet</a>',
+    '<a class="result__a" href="/last">Last</a>',
+    '<a class="result__snippet">Last snippet</a>',
+  ].join('');
+  assert.deepEqual(parseDuckDuckGo(html), [
+    { title: 'First', url: 'https://duckduckgo.com/first', snippet: '' },
+    { title: 'Second', url: 'https://duckduckgo.com/second', snippet: 'Second snippet' },
+    { title: 'Third', url: 'https://duckduckgo.com/third', snippet: '' },
+    { title: 'Last', url: 'https://duckduckgo.com/last', snippet: 'Last snippet' },
+  ]);
+});
+
+test('Bing keeps nested list items and mixed-case closing tags within their results', () => {
+  const html = [
+    '<ol><LI CLASS="b_algo"><h2><a href="/nested">Nested</a></h2>',
+    '<ul><li>Nested list item</li></ul><p>Nested snippet</p></LI >',
+    '<li class=b_algo><h2><a href="/mixed">Mixed</a></h2></lI>',
+    '<li class=b_algo><h2><a href="/ordinary">Ordinary</a></h2><p>Ordinary snippet</p></li></ol>',
+  ].join('');
+  assert.deepEqual(parseBing(html), [
+    { title: 'Nested', url: 'https://www.bing.com/nested', snippet: 'Nested snippet' },
+    { title: 'Mixed', url: 'https://www.bing.com/mixed', snippet: '' },
+    { title: 'Ordinary', url: 'https://www.bing.com/ordinary', snippet: 'Ordinary snippet' },
+  ]);
+});
+
+test('Bing recovers the next result after an unclosed result', () => {
+  const html = [
+    '<li class="b_algo"><p>Orphan caption</p>',
+    '<li class="b_algo"><h2><a href="/recovered">Recovered</a></h2><p>Own snippet</p></li>',
+    '<li class="b_algo"><h2><a href="/unclosed">Unclosed</a></h2>',
+  ].join('');
+  assert.deepEqual(parseBing(html), [
+    { title: 'Recovered', url: 'https://www.bing.com/recovered', snippet: 'Own snippet' },
+  ]);
 });
 
 test('Bing ck/a redirects are unwrapped and deduped after canonicalization', async () => {

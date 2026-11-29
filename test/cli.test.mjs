@@ -86,27 +86,23 @@ test('invalid CLI usage fails visibly on stderr', () => {
   }
 });
 
-test('optional mode flags round-trip through native and MCP configuration without coercing values', () => {
-  const modeArgs = ['--claude-mode', 'on', '--we-need-to', 'on', '--unlimited', 'on'];
+test('optional extension mode flags round-trip through native and MCP configuration without coercing values', () => {
+  const modeArgs = ['--claude-mode', 'on', '--expand', 'on', '--plan', 'on', '--review-mode', 'on', '--explore', 'on'];
   const native = run(['config', '--mode', 'native', '--root', root, ...modeArgs]);
   assert.equal(native.status, 0, native.stderr);
-  assert.match(native.stdout, /claudeMode: true/);
-  assert.match(native.stdout, /weNeedToThinking: true/);
-  assert.match(native.stdout, /unlimitedTokens: true/);
+  for (const field of ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode']) assert.match(native.stdout, new RegExp(field + ': true'));
   const mcp = run(['config', '--mode', 'mcp', '--root', root, ...modeArgs]);
   assert.equal(mcp.status, 0, mcp.stderr);
   const args = JSON.parse(mcp.stdout.match(/args: (.+)/)[1]);
-  assert.deepEqual(args.slice(-6), modeArgs);
+  assert.deepEqual(args.slice(-10), modeArgs);
   // The generated server invocation must accept the same flags.
   const budget = run(['budget', ...modeArgs]);
   assert.equal(budget.status, 0, budget.stderr);
   assert.ok(JSON.parse(budget.stdout));
-  const off = run(['config', '--mode', 'native', '--root', root, '--claude-mode', 'off', '--we-need-to', 'off', '--unlimited', 'off']);
+  const off = run(['config', '--mode', 'native', '--root', root, '--claude-mode', 'off', '--expand', 'off', '--plan', 'off', '--review-mode', 'off', '--explore', 'off']);
   assert.equal(off.status, 0, off.stderr);
-  assert.match(off.stdout, /claudeMode: false/);
-  assert.match(off.stdout, /weNeedToThinking: false/);
-  assert.match(off.stdout, /unlimitedTokens: false/);
-  for (const flag of ['--claude-mode', '--we-need-to', '--unlimited']) {
+  for (const field of ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode']) assert.match(off.stdout, new RegExp(field + ': false'));
+  for (const flag of ['--claude-mode', '--expand', '--plan', '--review-mode', '--explore']) {
     const invalid = run(['budget', flag, 'true']);
     assert.equal(invalid.status, 1);
     assert.equal(invalid.stdout, '');

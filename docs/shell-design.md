@@ -154,6 +154,12 @@ Fidelity is checked by `node scripts/parity-shell.mjs`, which runs 172 scripts t
 interpreter and Git Bash 5.2.37 and compares stdout and exit status. Current result: 172/172.
 `node --test` covers the interpreter and every coreutil module (441 tests at the time of writing).
 
+In 0.4.4, `find -exec ... {} \;` evaluates the command for each matching path and
+`find -exec ... {} +` batches paths as separate arguments. With sandbox enforcement,
+`find -exec` runs only supported synchronous built-ins and coreutils. It refuses
+external programs rather than launching them without enforcement. `-execdir`,
+`-ok` and `-okdir` are unsupported.
+
 Known gaps, intentionally outside the current contract:
 
 - process substitution (`<(...)`, `>(...)`), so `done < <(cmd)` is a syntax error;

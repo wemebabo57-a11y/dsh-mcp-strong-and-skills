@@ -217,11 +217,9 @@ export class Workspace {
   constructor(root, config = {}) {
     if (typeof root !== 'string' || !root) throw new WorkspaceError('INVALID_ROOT', 'A workspace root is required.');
     this.root = path.resolve(root);
-    const unlimited = config.unlimitedTokens === true;
-    this.unlimitedTokens = unlimited;
-    this.maxFiles = unlimited ? 5000 : bounded(config.maxFiles, 800, 1, 5000);
-    this.maxFileBytes = unlimited ? 262144 : bounded(config.maxFileBytes, 262144, 1024, 262144);
-    this.maxOutputChars = unlimited ? Number.POSITIVE_INFINITY : bounded(config.maxOutputChars, DEFAULT_OUTPUT, 1000, 20000);
+    this.maxFiles = bounded(config.maxFiles, 800, 1, 5000);
+    this.maxFileBytes = bounded(config.maxFileBytes, 262144, 1024, 262144);
+    this.maxOutputChars = bounded(config.maxOutputChars, DEFAULT_OUTPUT, 1000, 20000);
     this.brandIntent = typeof config.brandIntent === 'string' ? clip(config.brandIntent, 300) : '';
     this.allowBrandColors = config.allowBrandColors === true;
   }
@@ -447,7 +445,7 @@ export class Workspace {
     const root = await this._root(signal);
     const cache = new Map();
     const selected = await this._resolve(root, args.path ?? '.', { signal, cache, allowMissing: args.action === 'diff' });
-    const limit = this.unlimitedTokens ? bounded(args.limit, 5000, 1, 5000) : bounded(args.limit, 80, 1, 200);
+    const limit = bounded(args.limit, 80, 1, 200);
     const start = bounded(args.start, 1, 1, Number.MAX_SAFE_INTEGER);
     const stats = { scannedFiles: 0, skipped: {}, scanLimitReached: false };
     const result = { action: args.action, path: selected.relative || '.', ...stats };
@@ -523,8 +521,8 @@ export class Workspace {
         const lines = content.split(/\r?\n/);
         result.totalLines = lines.length;
         for (let index = start - 1; index < Math.min(lines.length, start - 1 + limit); index++) {
-          result.lines.push({ line: index + 1, text: this.unlimitedTokens ? lines[index] : clip(lines[index], 1200) });
-          if (!this.unlimitedTokens && lines[index].length > 1200) truncated = true;
+          result.lines.push({ line: index + 1, text: clip(lines[index], 1200) });
+          if (lines[index].length > 1200) truncated = true;
         }
         truncated ||= start - 1 + limit < lines.length;
       }
@@ -556,8 +554,8 @@ export class Workspace {
               const parsed = JSON.parse(content);
               const scripts = parsed?.scripts && typeof parsed.scripts === 'object' && !Array.isArray(parsed.scripts) ? parsed.scripts : {};
               const names = Object.keys(scripts).sort().filter((key) => typeof scripts[key] === 'string');
-              const selectedNames = this.unlimitedTokens ? names : names.slice(0, 40);
-              result.packages.push({ path: name, scripts: Object.fromEntries(selectedNames.map((key) => [clip(key, 100), this.unlimitedTokens ? scripts[key] : clip(scripts[key], 300)])) });
+              const selectedNames = names.slice(0, 40);
+              result.packages.push({ path: name, scripts: Object.fromEntries(selectedNames.map((key) => [clip(key, 100), clip(scripts[key], 300)])) });
             } catch { recordSkip(stats, 'invalidJson'); }
           } else if (configPattern.test(basename) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(name)) {
             result.configs.push(name);
@@ -571,7 +569,6 @@ export class Workspace {
         const terms = !style && args.mode === 'terms' ? query.trim().split(/\s+/).filter(Boolean) : [];
         const brandIntent = typeof args.brandIntent === 'string' ? clip(args.brandIntent, 300) : this.brandIntent;
         const allowBrandColors = args.allowBrandColors === true || this.allowBrandColors || Boolean(brandIntent);
-        const unlimited = this.unlimitedTokens;
         // Literal queries need one normalised copy of the file: per-line
         // lowercasing and per-line query normalisation are pure overhead.
         const needle = caseSensitive ? query : query.toLowerCase();
@@ -623,9 +620,9 @@ export class Workspace {
                 const lineEnd = newline === -1 ? content.length : newline > lineStart && content.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
                 const line = content.slice(lineStart, lineEnd);
                 const column = position - lineStart;
-                const offset = unlimited ? 0 : Math.max(0, column - 200);
-                entries.push({ path: name, line: lineNumber, column: column + 1, text: (offset ? '…' : '') + (unlimited ? line : clip(line.slice(offset), 700)) });
-                if (!unlimited && (offset || line.length > 700)) truncated = true;
+                const offset = Math.max(0, column - 200);
+                entries.push({ path: name, line: lineNumber, column: column + 1, text: (offset ? '…' : '') + clip(line.slice(offset), offset ? 699 : 700) });
+                if (offset || line.length > 700) truncated = true;
                 if (entries.length >= limit) { truncated = true; break outer; }
                 if (newline === -1) break;
                 lineStart = newline + 1;
@@ -643,9 +640,9 @@ export class Workspace {
             const haystack = caseSensitive ? line : line.toLowerCase();
             const column = terms.length ? (terms.every((term, termIndex) => haystack.includes(caseSensitive ? term : loweredTerms[termIndex])) ? haystack.indexOf(caseSensitive ? terms[0] : loweredTerms[0]) : -1) : haystack.indexOf(needle);
             if (column !== -1) {
-              const offset = unlimited ? 0 : Math.max(0, column - 200);
-              entries.push({ path: name, line: index + 1, column: column + 1, text: (offset ? '…' : '') + (unlimited ? line : clip(line.slice(offset), 700)) });
-              if (!unlimited && (offset || line.length > 700)) truncated = true;
+              const offset = Math.max(0, column - 200);
+              entries.push({ path: name, line: index + 1, column: column + 1, text: (offset ? '…' : '') + clip(line.slice(offset), offset ? 699 : 700) });
+              if (offset || line.length > 700) truncated = true;
             }
             if (entries.length >= limit) { truncated = true; break outer; }
           }

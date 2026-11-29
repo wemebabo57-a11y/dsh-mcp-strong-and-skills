@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundResult, budgetReport, StrongEngine, BASE_TOOLS, TOOLS, toolsForConfig, buildPolicy } from '../src/engine.mjs';
 import { SHELL_TOOL, buildShellPolicy } from '../src/shell-tool.mjs';
+import { DESKTOP_POLICY, DESKTOP_TOOL } from '../src/desktop.mjs';
 import { resolveConfig } from '../src/config.mjs';
 import { snapshotConfig } from '../src/native-config.mjs';
 import { POLICY, SHELL_ROUTE, estimateTokens } from '../src/policy.mjs';
@@ -71,7 +72,8 @@ test('strong tools are the default route and an enabled shell is routed, not off
   const base = buildPolicy();
   // The routing block opens the policy so the preference is read before any other rule.
   assert.ok(base.startsWith(POLICY));
-  assert.match(POLICY, /工具选择：本插件工具优先/);
+  assert.ok(POLICY.startsWith('本插件工具优先'));
+  assert.match(POLICY, /定向测试→构建\/类型检查→集成路径/);
   assert.match(POLICY, /技能先用 strong_skill/);
   assert.match(POLICY, /仓库上下文用 strong_context/);
   assert.match(base, /代码用 strong_code\/strong_review/);
@@ -98,6 +100,11 @@ test('resident policy text stays inside the published token ceiling', () => {
   assert.ok(estimateTokens(buildPolicy()) <= 480, String(estimateTokens(buildPolicy())));
   assert.ok(expanded.approximateResidentTokens < 1500, String(expanded.approximateResidentTokens));
   assert.ok(budgetReport({ toolSet: 'compact' }).approximateResidentTokens < 850);
+  const desktop = budgetReport({ desktopTool: true });
+  assert.ok(desktop.policyChars <= 650, String(desktop.policyChars));
+  assert.ok(desktop.approximateResidentTokens < 2050, String(desktop.approximateResidentTokens));
+  const combined = budgetReport({ desktopTool: true, shellTool: true });
+  assert.ok(combined.approximateResidentTokens < 2400, String(combined.approximateResidentTokens));
 });
 
 test('fresh config snapshots update budgets and profile limits without retaining stale defaults', () => {
@@ -155,8 +162,14 @@ test('web, browser, desktop and builtin shell are opt-in and independently gated
   assert.equal(names(toolsForConfig({ desktopTool: true })).includes('strong_desktop'), true);
   assert.equal(names(toolsForConfig({ desktopTool: true, toolSet: 'compact' })).includes('strong_desktop'), false);
   assert.equal(budgetReport({ desktopTool: true }).residentTools, 7);
-  assert.match(buildPolicy({ desktopTool: true }), /strong_desktop/);
-  assert.doesNotMatch(buildPolicy(), /strong_desktop/);
+  const desktopPolicy = buildPolicy({ desktopTool: true, enhancedThinking: false });
+  assert.ok(desktopPolicy.includes('strong_desktop：' + DESKTOP_POLICY));
+  assert.ok(DESKTOP_TOOL.description.includes(DESKTOP_POLICY));
+  assert.match(desktopPolicy, /真实桌面测试默认交用户：只审代码、给复现步骤，不动键鼠/);
+  assert.match(desktopPolicy, /仅当用户明确要求 AI 自测，或说明要睡觉、离开或无人值守时才代测/);
+  assert.match(desktopPolicy, /操作前 screenshot\/windows 定位，每步截图验证/);
+  assert.doesNotMatch(buildPolicy(), /strong_desktop|真实桌面测试/);
+  assert.doesNotMatch(buildPolicy({ desktopTool: true, toolSet: 'compact' }), /strong_desktop|真实桌面测试/);
   assert.equal(names(toolsForConfig({ webTool: true, browseTool: 'auto', toolSet: 'expanded' })).filter(name => name === 'strong_web' || name === 'strong_browse').length, 2);
   assert.match(buildPolicy({}), /strong_web/);
   assert.match(buildPolicy({}), /strong_browse/);

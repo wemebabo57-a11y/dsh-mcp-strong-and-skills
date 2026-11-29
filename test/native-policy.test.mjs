@@ -16,7 +16,7 @@ test('native policy resolves accepted assembly variables before stale agent opti
 });
 
 test('host post-assembly transformation reads live switches and captured variables without duplicate or cross-agent additions', async () => {
-  const state = { weNeedToThinking: true };
+  const state = { expandMode: true, planMode: true };
   let registered, transform, registrationOptions;
   const ctx = {
     systemPrompt: { section(section) { registered = section; } },
@@ -31,18 +31,18 @@ test('host post-assembly transformation reads live switches and captured variabl
   let nextCalls = 0;
   const result = await transform(undefined, context, async () => { nextCalls++; return assembly; });
   assert.equal(nextCalls, 1);
-  assert.match(result.sections[1].text, /we need to 思维/);
+  assert.match(result.sections[1].text, /计划模式/);
   assert.equal(result.sections[1].text, buildPolicy(state, { selection: assembly.variables }));
   assert.equal(result.sections.filter(section => section.name === POLICY_SECTION).length, 1);
   assert.equal(result.sections[0], other);
   assert.equal(result.variables, assembly.variables);
   assert.equal(result.tools, assembly.tools);
-  assert.match(own.text, /we need to 思维/, 'The live switch works before a route is captured');
-  state.weNeedToThinking = false;
-  assert.doesNotMatch((await transform(undefined, context, async () => assembly)).sections[1].text, /we need to 思维/);
-  state.weNeedToThinking = true;
+  assert.match(own.text, /计划模式/, 'The live switch works before a route is captured');
+  state.expandMode = false;
+  assert.doesNotMatch((await transform(undefined, context, async () => assembly)).sections[1].text, /计划模式/);
+  state.expandMode = true;
   const unrelated = { ...assembly, variables: { provider: 'deepseek', model: 'other' } };
-  assert.match((await transform(undefined, context, async () => unrelated)).sections[1].text, /we need to 思维/);
+  assert.match((await transform(undefined, context, async () => unrelated)).sections[1].text, /计划模式/);
   const missing = { sections: [other], variables: assembly.variables };
   assert.equal(await transform(undefined, context, async () => missing), missing, 'A removed policy is never forcibly reinserted');
 });

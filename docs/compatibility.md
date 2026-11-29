@@ -1,6 +1,24 @@
 # DeepSeek Harness compatibility
 
-Initial contract review on 2026-10-24; updated for 0.4.4-preview.2 on 2026-11-24, for 0.4.4-preview.1 on 2026-11-23 and for v0.4.3 on 2026-11-22 against official upstream source and real DSH 0.2.1-rc.3/rc.5 components (rc.3-compatible contracts).
+Initial contract review on 2026-10-24; updated for 0.4.4 on 2026-11-29, for 0.4.4-preview.2 on 2026-11-24, for 0.4.4-preview.1 on 2026-11-23 and for v0.4.3 on 2026-11-22 against official upstream source and real DSH 0.2.1-rc.3/rc.5 components (rc.3-compatible contracts).
+
+## 0.4.4 extension modes, built-in Shell and capture refinements — 2026-11-29
+
+Version 0.4.4 ships the 0.4.4 line as a stable release. The six default tool entries remain; `strong_shell` and `strong_desktop` remain optional seventh entries (eight when both are enabled). The on-demand skill catalog remains at eleven and no new runtime dependency is added.
+
+**Mode contract (breaking).** `weNeedToThinking` and `unlimitedTokens` are removed. Profiles that still carry those keys are not read, and the CLI rejects `--we-need-to` / `--unlimited`. The replacements are `expandMode` (master switch), `planMode`, `reviewMode` and `exploreMode`. A child mode is active only when both its own key and `expandMode` are true; active blocks are emitted in the fixed order plan → review → explore, at most once each. `budgetReport().modes.expand` reports `requested` and `active` for the master switch and every child. These modes append working method only: they do not alter the tool surface, sandbox, model selection, API reasoning effort, or budget caps.
+
+**Budgets.** `maxOutputChars`, `maxFiles`, `maxFileBytes` and `maxSkillLoads` are ordinary settings with no mode override; `maxSkillLoads` stays in 1–2 and the removed unlimited path no longer forces eight skill bodies. `strong_context` accepts `limit` up to 200, `strong_skill` up to 2, and `strong_code`/`strong_review` up to 80. Resident estimates: default **1,467** tokens (6 entries), Claude mode **1,592**, all three extension modes **1,760**, Shell **1,825**, desktop **2,024**, Shell plus desktop **2,382**, compact with enhanced thinking off **525**, compact plus Shell **882**, compact plus plan **613**, Flash **1,521**, Pro **1,520**.
+
+**Built-in Shell.** `find` supports per-path `-exec ... {} \;` and batched `-exec ... {} +`. The batch form requires exactly one standalone `{}` as the last argument and exits nonzero if any batch fails. With sandbox enforcement, only supported synchronous built-ins and coreutils run inside `find -exec`; external programs are refused. `-execdir`, `-ok` and `-okdir` remain unsupported. Shell output still keeps the 64 KiB head/tail contract per stream and is not re-cut by `maxOutputChars`.
+
+**Search parsing.** `strong_web` no longer depends on attribute order: result links, snippets and page metadata are extracted from tag attributes regardless of order or quote style. DuckDuckGo result links and Bing `b_algo` containers are scanned structurally; page descriptions accept `description`, `og:description` and `twitter:description` with `name` or `property`; block-level HTML is converted to paragraph breaks instead of one run-on line.
+
+**Capture quality.** `strong_browse` `view`/`screenshot` accept `quality` 30–95 (default 82) and return JPEG; `strong_desktop` `screenshot` also defaults to 82 and accepts `target` or `hwnd` to capture only that window via `PrintWindow`. Full-screen capture is used only when both selectors are omitted and includes other visible windows. If a selected window cannot be found or captured, the tool reports an error.
+
+**Prompt and bug fixes.** Resident guidance was tightened around reading contracts and callers first, minimal complete changes, observable acceptance criteria and evidence-based verification. Live desktop acceptance tests go to the user by default; the AI reviews code and gives reproducible steps. The AI operates the real desktop only if the user explicitly requests it or says they will sleep, leave or be unavailable. Fixed a 701-character off-by-one in offset workspace search snippets, a 301-character checks value claimed as 300, stale unlimited limit branches in code-tool scans, and engine schemas that still advertised `strong_context` limit 5000 and `strong_skill` limit 8.
+
+**Verification.** All **468 tests** pass on Windows with Node.js 24.15.0, as do the syntax and client bundle checks. `scripts/check-host.mjs` passes **14** checks with real DSH 0.2.1-rc.3 components and zero model requests. Real desktop input and window capture were not exercised; this is a contract check, not a model quality benchmark. Estimates are character heuristics, not tokenizer or billing measurements. Historical preview entries below are retained verbatim.
 
 ## 0.4.4-preview.2 measured-bug fixes and PTC-typed tool schemas — 2026-11-24
 

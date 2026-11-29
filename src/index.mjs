@@ -77,11 +77,15 @@ async function attachScreenshot(ctx, execution, value, toolName = 'strong_browse
     }
   }
   copy.image = { path: image.path, width: image.width, height: image.height, attached };
+  if (toolName === 'strong_desktop' && Number.isInteger(image.x) && Number.isInteger(image.y)) {
+    copy.image.x = image.x;
+    copy.image.y = image.y;
+  }
   if (!attached) copy.imageHint = toolName === 'strong_desktop' ? '当前模型不接受图片输入，只返回截图路径；可换视觉模型，或先用 windows 定位。' : '当前模型不接受图片输入，只返回截图路径；需要文字请用 strong_web，或换视觉模型。';
   return { value: copy, blocks };
 }
 
-function expanded(config) { return config.toolSet === 'expanded' || config.unlimitedTokens; }
+function expanded(config) { return config.toolSet === 'expanded'; }
 
 function registrationOptions(ctx, tool, currentConfig) {
   if (BASE_TOOLS.some(base => base.name === tool.name)) return undefined;

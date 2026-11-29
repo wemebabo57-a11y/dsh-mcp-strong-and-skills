@@ -323,12 +323,63 @@ test('find diagnostics', () => {
   check(['find', 'missing'], { code: 1, err: "find: 'missing': No such file or directory\n" });
   check(['find', '.', 'missing', '-name', '*.txt'], { code: 1, out: FIND_TXT, err: "find: 'missing': No such file or directory\n" });
   check(['find', '.', '-bogus'], { code: 1, err: 'find: unknown predicate ' + TICK + "-bogus'\n" });
-  check(['find', '.', '-exec', 'echo', ';'], { code: 1, err: 'find: ' + TICK + "-exec' is not supported by the built-in find\n" });
+  check(['find', 'a.txt', '-exec', 'echo', '{}', ';'], {}, { runCommand: () => ({ code: 0 }) });
+  check(['find', 'a.txt', '-exec', 'false', '{}', ';', '-o', '-print'], { out: 'a.txt\n' },
+    { runCommand: () => ({ code: 126 }) });
+  check(['find', 'a.txt', '-exec', 'false', '{}', '+'], { code: 1 }, { runCommand: () => ({ code: 2 }) });
+  check(['find', 'a.txt', '-exec', 'echo', '{}', ';'], { code: 1, err: 'find: -exec cannot run commands in this context\n' });
+  check(['find', '.', '-exec', 'echo'], { code: 1, err: 'find: missing argument to ' + TICK + "-exec'\n" });
+  check(['find', '.', '-exec', 'echo', '{}', 'x', '+'], { code: 1, err: 'find: -exec ... {} + requires {} as the last argument\n' });
+  check(['find', '.', '-exec', 'echo', 'x{}', '{}', '+'], { code: 1, err: 'find: -exec ... {} + allows only the final {}\n' });
+  check(['find', '.', '-exec', 'echo', 'hi', ';'], { code: 1, err: "find: -exec requires an argument containing '{}'\n" });
   check(['find', '.', '-name'], { code: 1, err: 'find: missing argument to ' + TICK + "-name'\n" });
   check(['find', '.', '-maxdepth'], { code: 1, err: 'find: missing argument to ' + TICK + "-maxdepth'\n" });
   check(['find', '.', '-name', '*.txt', 'foo'], { code: 1, err: 'find: paths must precede expression: ' + TICK + "foo'\n" });
   check(['find', '.', '-type', 'x'], { code: 1, err: 'find: Unknown argument to -type: x\n' });
   check(['find', '.', '-newer', 'missing.txt'], { code: 1, err: "find: 'missing.txt': No such file or directory\n" });
+});
+
+test('find -exec + batches long argv without altering path arguments', () => {
+  // Virtual files let this cover double quotes on Windows as well as on POSIX.
+  const names = Array.from({ length: 720 }, (_, i) =>
+    String(i).padStart(3, '0') + " space' \" \u96ea\u{1f642}".repeat(10) + '.txt');
+  const paths = names.map(name => './' + name);
+  const fileInfo = { isDir: false, isFile: true, isSymlink: false, size: 0, mtimeMs: 0 };
+  const fs = {
+    vpath: () => '/',
+    lstat: vpath => vpath === '/' ? { ...fileInfo, isDir: true, isFile: false } : fileInfo,
+    readdir: () => names.map(name => ({ name })),
+  };
+  const fixed = ['fake', 'label with "quotes"'];
+  const calls = [];
+  check(['find', '.', '-type', 'f', '-exec', ...fixed, '{}', '+'], { code: 1, err: 'first batch failed\n' }, {
+    fs,
+    runCommand(argv) {
+      calls.push(argv);
+      return calls.length === 1 ? { code: 2, err: 'first batch failed\n' } : { code: 0 };
+    },
+  });
+  assert.ok(calls.length > 1 && calls.length < paths.length, 'split over budget but group paths');
+  for (const argv of calls) {
+    assert.deepEqual(argv.slice(0, fixed.length), fixed);
+    assert.ok(argv.length > fixed.length, 'never execute an empty batch');
+    if (process.platform === 'win32') {
+      // These test arguments are quoted (2 units) and each embedded double quote needs escaping.
+      const units = argv.slice(1).reduce((sum, arg) => sum + arg.length + 3 + (arg.match(/"/g)?.length ?? 0), 0);
+      assert.ok(units <= 7 * 1024 - fixed[0].length, 'include quotes, separators and fixed arguments');
+    } else {
+      const bytes = argv.reduce((sum, arg) => sum + Buffer.byteLength(arg) + 1, 0);
+      assert.ok(bytes <= 64 * 1024, 'count UTF-8 bytes, not JS string length');
+    }
+  }
+  assert.deepEqual(calls.flatMap(argv => argv.slice(fixed.length)), paths);
+});
+
+test('find -exec + reports a single invocation that cannot fit', () => {
+  const fixed = 'x'.repeat(64 * 1024);
+  check(['find', 'a.txt', '-exec', 'fake', fixed, '{}', '+', '-print'], {
+    code: 1, out: 'a.txt\n', err: 'find: -exec ... {} +: argument list too long for "a.txt"\n',
+  }, { runCommand() { assert.fail('oversized argv was dispatched'); } });
 });
 
 test('xargs batching', () => {

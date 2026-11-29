@@ -5,7 +5,7 @@ export const KNOWLEDGE_EN = {
   projectAdd: 'Add project', projectName: 'Project name', projectRoot: 'Absolute project root', projectNotes: 'Project card (stack, layout, conventions, checks; up to 1200 characters)', projectSave: 'Save project', projectDelete: 'Delete project and its private libraries',
   libraryAdd: 'Import knowledge source', libraryName: 'Library name', libraryId: 'Unique library ID', libraryKind: 'Source type', libraryLocal: 'Local folder / text file', libraryGithub: 'Public GitHub repository', libraryLocation: 'Absolute local path or https://github.com/owner/repo', libraryRef: 'GitHub branch / commit (optional)', libraryScope: 'Available to', libraryGlobal: 'Shared with all projects', librarySave: 'Import / save source', libraryDelete: 'Remove source',
   knowledgeLocalHint: 'Local sources reference the Host filesystem (not the browser device); files stay in place. GitHub sources connect on first use and have a 10-minute process cache. No install scripts run. Configure a project first to create a private library.',
-  knowledgeBudget: 'Project cards persist in this Harness profile and replace repeated onboarding scans. Knowledge defaults to a small catalog, then bounded literal search and line ranges, including in unlimited mode. Keep cards current; verify code relevant to the task.',
+  knowledgeBudget: 'Project cards persist in this Harness profile and replace repeated onboarding scans. Knowledge defaults to a small catalog, then bounded literal search and line ranges. Keep cards current; verify code relevant to the task.',
   knowledgeEmpty: 'No projects or sources configured.', knowledgeEdit: 'Edit',
 };
 export const KNOWLEDGE_ZH = {
@@ -13,7 +13,7 @@ export const KNOWLEDGE_ZH = {
   projectAdd: '添加项目', projectName: '项目名称', projectRoot: '项目根目录（绝对路径）', projectNotes: '项目设定（技术栈、目录、约定、检查命令，最多 1200 字）', projectSave: '保存项目', projectDelete: '删除项目及其专属库',
   libraryAdd: '导入知识来源', libraryName: '知识库名称', libraryId: '唯一知识库 ID', libraryKind: '来源类型', libraryLocal: '本地目录 / 文本文件', libraryGithub: '公开 GitHub 仓库', libraryLocation: '本地绝对路径或 https://github.com/owner/repo', libraryRef: 'GitHub 分支 / 提交（可选）', libraryScope: '适用范围', libraryGlobal: '公共库（所有项目）', librarySave: '导入 / 保存来源', libraryDelete: '移除来源',
   knowledgeLocalHint: '本地路径属于 DSH 宿主所在电脑；文件保留在原处。GitHub 来源首次调用时连接，进程内缓存 10 分钟，不执行安装脚本。先创建项目，即可为它分配专属库。',
-  knowledgeBudget: '项目卡片保存在当前 Harness 配置，跨会话复用以减少重复入门扫描。知识库默认只列小目录，再按需检索、读取行片段；无限模式下也有独立预算。设定变更后请更新卡片，仍需核对任务相关源码。',
+  knowledgeBudget: '项目卡片保存在当前 Harness 配置，跨会话复用以减少重复入门扫描。知识库默认只列小目录，再按需检索、读取行片段。设定变更后请更新卡片，仍需核对任务相关源码。',
   knowledgeEmpty: '尚未配置项目或知识来源。', knowledgeEdit: '编辑',
 };
 

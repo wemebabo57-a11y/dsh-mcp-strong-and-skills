@@ -872,6 +872,22 @@ function runGrep(args, ctx) {
 // ---------------------------------------------------------------------------
 
 const TICK = String.fromCharCode(96);
+const FIND_EXEC_WINDOWS = process.platform === 'win32';
+// Leave headroom for the resolved executable and cmd.exe's 8191-unit limit,
+// or for the environment on POSIX. The host can still reject an invocation.
+const FIND_EXEC_BATCH_LIMIT = FIND_EXEC_WINDOWS ? 7 * 1024 : 64 * 1024;
+
+function findExecArgSize(arg) {
+  if (!FIND_EXEC_WINDOWS) return Buffer.byteLength(arg) + 1 + 8; // NUL and argv pointer
+  // Worst-case libuv quoting: surrounding quotes, a separator, and doubled
+  // quotes/backslashes. JavaScript length is already in UTF-16 code units.
+  let size = arg.length + 3;
+  for (let i = 0; i < arg.length; i += 1) {
+    const ch = arg.charCodeAt(i);
+    if (ch === 34 || ch === 92) size += 1;
+  }
+  return size;
+}
 
 class FindParseError extends Error {
   constructor(message) {
@@ -1012,7 +1028,33 @@ function parseFindPrimary(tokens, state) {
     const threshold = info.mtimeMs;
     return { type: 'test', test: entry => entry.mtimeMs > threshold };
   }
-  if (token === '-exec' || token === '-execdir' || token === '-ok' || token === '-okdir') {
+  if (token === '-exec') {
+    state.index += 1;
+    const argv = [];
+    let terminator = '';
+    while (state.index < tokens.length) {
+      const part = tokens[state.index];
+      if (part === ';' || part === '+') { terminator = String(part); state.index += 1; break; }
+      argv.push(String(part));
+      state.index += 1;
+    }
+    if (!terminator || argv.length === 0) throw new FindParseError('find: missing argument to ' + findQuoted('-exec'));
+    if (!argv.some(part => part.includes('{}'))) {
+      throw new FindParseError("find: -exec requires an argument containing '{}'");
+    }
+    if (terminator === ';') return { type: 'exec', argv };
+    if (argv.length < 2 || argv.pop() !== '{}') {
+      throw new FindParseError('find: -exec ... {} + requires {} as the last argument');
+    }
+    if (argv.some(part => part.includes('{}'))) {
+      throw new FindParseError('find: -exec ... {} + allows only the final {}');
+    }
+    const fixedSize = argv.reduce((size, arg) => size + findExecArgSize(arg), 0);
+    const node = { type: 'exec', argv, pending: [], pendingSize: 0, budget: FIND_EXEC_BATCH_LIMIT - fixedSize };
+    state.execBatches.push(node);
+    return node;
+  }
+  if (token === '-execdir' || token === '-ok' || token === '-okdir') {
     throw new FindParseError('find: ' + findQuoted(token) + ' is not supported by the built-in find');
   }
   if (typeof token === 'string' && token.startsWith('-')) {
@@ -1067,7 +1109,7 @@ function parseFindOr(tokens, state) {
 
 function findHasAction(node) {
   if (!node) return false;
-  if (node.type === 'print') return true;
+  if (node.type === 'print' || node.type === 'exec') return true;
   if (node.type === 'and' || node.type === 'or') return findHasAction(node.left) || findHasAction(node.right);
   if (node.type === 'not') return findHasAction(node.child);
   return false;
@@ -1088,6 +1130,7 @@ function evaluateFind(node, entry) {
     entry.out.push(node.zero ? entry.display + '\u0000' : entry.display + '\n');
     return true;
   }
+  if (node.type === 'exec') return entry.execAction(node, entry.display);
   return Boolean(node.test(entry));
 }
 
@@ -1103,7 +1146,7 @@ function runFind(args, ctx) {
     index += 1;
   }
   if (paths.length === 0) paths.push('.');
-  const state = { index: 0, fs, cwd, maxDepth: Infinity, minDepth: 0 };
+  const state = { index: 0, fs, cwd, maxDepth: Infinity, minDepth: 0, execBatches: [] };
   const tokens = args.slice(index);
   let expression = null;
   if (tokens.length) {
@@ -1129,7 +1172,48 @@ function runFind(args, ctx) {
   const err = [];
   let failed = false;
 
+  function invoke(argv, batch) {
+    ctx.check?.();
+    const result = ctx.runCommand?.(argv);
+    if (!result) {
+      err.push('find: -exec cannot run commands in this context\n');
+      failed = true;
+      return false;
+    }
+    if (result.out) out.push(result.out);
+    if (result.launchFailed) {
+      err.push('find: -exec: ' + (result.err || 'command could not be launched\n'));
+      failed = true;
+      return false;
+    }
+    if (result.err) err.push(result.err);
+    if (batch && result.code !== 0) failed = true;
+    return result.code === 0;
+  }
+
+  function flushBatch(node) {
+    if (!node.pending.length) return;
+    invoke(node.argv.concat(node.pending), true);
+    node.pending.length = 0;
+    node.pendingSize = 0;
+  }
+
+  function execAction(node, display) {
+    if (!node.pending) return invoke(node.argv.map(part => part.split('{}').join(display)), false);
+    const size = findExecArgSize(display);
+    if (size > node.budget) {
+      err.push('find: -exec ... {} +: argument list too long for ' + JSON.stringify(display) + '\n');
+      failed = true;
+    } else {
+      if (node.pendingSize + size > node.budget) flushBatch(node);
+      node.pending.push(display);
+      node.pendingSize += size;
+    }
+    return true;
+  }
+
   function visit(vpath, display, depth) {
+    ctx.check?.();
     let info;
     try {
       info = fs.lstat(vpath, '/');
@@ -1141,6 +1225,7 @@ function runFind(args, ctx) {
     const entry = {
       fs,
       out,
+      err,
       vpath,
       display,
       name: baseNameOf(display),
@@ -1150,6 +1235,7 @@ function runFind(args, ctx) {
       isSymlink: info.isSymlink,
       size: info.size,
       mtimeMs: info.mtimeMs,
+      execAction,
     };
     if (depth >= state.minDepth) evaluateFind(expression, entry);
     if (!info.isDir || depth >= state.maxDepth) return;
@@ -1179,6 +1265,7 @@ function runFind(args, ctx) {
     }
     visit(vpath, operand, 0);
   }
+  for (const node of state.execBatches) flushBatch(node);
   return { code: failed ? 1 : 0, out: out.join(''), err: err.join('') };
 }
 

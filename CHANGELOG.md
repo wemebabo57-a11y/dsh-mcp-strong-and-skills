@@ -1,5 +1,18 @@
 # 更新记录
 
+## 0.4.4（正式版：扩展模式、Shell、搜索与截图优化）
+
+包版本：`0.4.4`。默认 6 个入口不变；Shell 与桌面工具仍各为可选的第 7 个入口，两者同时开启为 8 个。本版收尾 0.4.4 预览线的全部修复，移除两个旧工作模式，并新增可组合的扩展模式。
+
+- **工作模式（破坏性变更）**：删除 `weNeedToThinking` 与 `unlimitedTokens`，旧 profile 中的这两个键不再读取，CLI 也不再接受 `--we-need-to` / `--unlimited`。新增 `expandMode` 总开关与 `planMode`、`reviewMode`、`exploreMode` 三个子模式；子模式必须同时开启总开关才生效，按计划 → 审查 → 探索固定顺序拼接，各自最多一次。计划模式先写目标/验收、关键事实、改动清单、验证与风险；审查模式按正确性、失败路径、并发、安全、兼容、性能、可维护性逐项检查；探索模式先列可证伪假设并用最小证据验证。三者只追加工作方法，不改变工具面、沙箱、模型或预算。`budgetReport().modes.expand` 区分 `requested` / `active`。
+- **限额回到单一契约**：删除无限模式的预算覆盖；`maxSkillLoads` 保持 1–2，`strong_context` 的 `limit` 最多 200，`strong_skill` 最多 2，`strong_code`/`strong_review` 最多 80；代码扫描不再有隐藏的 unlimited 分支。设置页新增扩展模式与三个子模式开关，子模式在总开关关闭时保持可见但禁用，并显示说明。
+- **内置 Shell**：`find` 支持逐项 `-exec ... {} \;` 和批量 `-exec ... {} +`；批量末尾只能有一个独立的 `{}` 参数，批次失败使 `find` 返回非零。受限沙箱只支持可同步执行的内置命令和 coreutils，不启动外部程序。`-execdir`/`-ok`/`-okdir` 仍不支持，Shell 每路 64 KiB 首尾保留不变。
+- **联网搜索**：新增与属性顺序无关的 `attrValue` 解析，DuckDuckGo 与 Bing 不再依赖 class/href 的排列；页面描述支持 `description`、`og:description`、`twitter:description`，`name`/`property` 与 `content` 顺序任意；块级标签转换为段落，正文不再挤成一行。补了属性重排、元信息前置与段落保留测试。
+- **桌面与浏览器视觉**：`strong_desktop` 可按 `target`（窗口标题或进程名）或 `hwnd` 通过 `PrintWindow` 截取目标窗口。仅在两种选择器均省略时截全屏，窗口捕获失败不回退。`strong_desktop` 与 `strong_browse` 的 `quality` 统一为 30–95，默认 82；浏览器 `view`/`screenshot` 改为 JPEG。
+- **提示词**：压缩常驻文本，保留先读约定与接口、按验收标准验证、失败先定位根因、交付说明验证与限制。真实桌面测试默认由用户执行，AI 只审代码并给出复现步骤；仅当用户明确要求 AI 自测，或说明要睡觉、离开或无人值守时才操作真实键鼠。默认等验收确认再发版；明确的发布指示不等于授权代测。
+- **其他修复**：工作区偏移搜索片段最多 701 字符（原可到 702）；`checks` 脚本值实际 301 字符而测试曾断言 300；code-tools 中残留的 `CODE_LIMITS.unlimited` 分支；engine 仍把 `strong_context` 上限写成 5000、`strong_skill` 写成 8 的旧 schema。
+- **验证**：Windows Node.js 24.15.0 上 468 项自动测试全部通过，静态检查和客户端包同步检查通过。真实 DSH 0.2.1-rc.3 宿主检查通过 14 项；未调用模型，未做真实键鼠验收。常驻字符启发式估算：默认 **1,467**，桌面开启 **2,024**，Shell 与桌面同时开启 **2,382**。完整预算及运行边界见[发行说明](docs/releases/0.4.4.md)，预览线修复见下方条目。
+
 ## 0.4.4-preview.2 — 2026-11-24（0.4.4 预览版 2：实测 bug 修复 + PTC 类型恢复）
 
 包版本：`0.4.4-preview.2`。工具面、开关与配置字段不变；修复另一轮实测发现的 13 个问题，让 run_code 里 strong_* 的参数类型恢复精确。
