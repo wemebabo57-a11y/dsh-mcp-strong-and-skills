@@ -1,5 +1,6 @@
 import { createSettingsController, SETTINGS_ENTRY, SETTINGS_PACKAGE } from './controller.mjs';
 import { createSettingsSection, SETTINGS_CSS, EN, ZH } from './view.mjs';
+import { resetKnowledgeUi } from './knowledge-view.mjs';
 
 export const inject = ['slots', 'locale', 'configForms'];
 
@@ -22,12 +23,15 @@ export function createClientPlugin(React) {
         }, 'strong-skills: settings styles');
       }
       const controller = createSettingsController(ctx.configForms.get(SETTINGS_ENTRY));
-      ctx.effect(() => () => { controller.dispose(); }, 'strong-skills: settings subscription');
+      ctx.effect(() => () => { controller.dispose(); resetKnowledgeUi(); }, 'strong-skills: settings subscription');
       const t = ctx.locale.bind(localeNamespace);
       const face = surfaceId => ({
         hooks: { strongSettings: controller.store },
         surfaceId,
         set: controller.set,
+        // Document-shaped values merge against the Host's current value instead of a render snapshot.
+        update: controller.update,
+        refresh: controller.refresh,
         reset: controller.reset,
       });
       // Keep the plugin's own page discoverable before its Host namespace is

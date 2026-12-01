@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import { TOOLS } from '../src/engine.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const bin = fileURLToPath(new URL('../bin/strong.mjs', import.meta.url));
@@ -67,7 +68,7 @@ test('optional shell flags round-trip through executable configuration', () => {
   }
   const budget = run(['budget', ...shellArgs]);
   assert.equal(budget.status, 0, budget.stderr);
-  assert.equal(JSON.parse(budget.stdout).residentTools, 7);
+  assert.equal(JSON.parse(budget.stdout).residentTools, TOOLS.length + 1);
   const off = run(['config', '--mode', 'native', '--root', root, '--shell', 'off']);
   assert.equal(off.status, 0, off.stderr);
   assert.match(off.stdout, /shellTool: false/);
@@ -128,9 +129,9 @@ test('network, browser, desktop and PTC flags round-trip without hidden network 
   }
   const budget = run(['budget', '--web', 'off', '--browse', 'off']);
   assert.equal(budget.status, 0, budget.stderr);
-  assert.equal(JSON.parse(budget.stdout).residentTools, 4);
+  assert.equal(JSON.parse(budget.stdout).residentTools, TOOLS.length - 2);
   const withoutBrowser = run(['budget', '--web', 'on', '--browse', 'off']);
-  assert.equal(JSON.parse(withoutBrowser.stdout).residentTools, 5);
+  assert.equal(JSON.parse(withoutBrowser.stdout).residentTools, TOOLS.length - 1);
   const desktopNative = run(['config', '--mode', 'native', '--root', root, '--desktop', 'on']);
   assert.equal(desktopNative.status, 0, desktopNative.stderr);
   assert.match(desktopNative.stdout, /desktopTool: true/);
@@ -138,7 +139,7 @@ test('network, browser, desktop and PTC flags round-trip without hidden network 
   assert.equal(desktopMcp.status, 0, desktopMcp.stderr);
   const desktopMcpArgs = JSON.parse(desktopMcp.stdout.match(/args: (.+)/)[1]);
   assert.equal(desktopMcpArgs[desktopMcpArgs.lastIndexOf('--desktop') + 1], 'on');
-  assert.equal(JSON.parse(run(['budget', '--desktop', 'on']).stdout).residentTools, 7);
+  assert.equal(JSON.parse(run(['budget', '--desktop', 'on']).stdout).residentTools, TOOLS.length + 1);
   assert.match(run(['config', '--mode', 'native', '--root', root, '--desktop', 'off']).stdout, /desktopTool: false/);
   const privateNative = run(['config', '--mode', 'native', '--root', root, '--web-private', 'on']);
   assert.equal(privateNative.status, 0, privateNative.stderr);
@@ -166,7 +167,7 @@ test('CLI supports version and --flag=value forms', () => {
   }
   const equals = run(['budget', '--profile=lean']);
   assert.equal(equals.status, 0, equals.stderr);
-  assert.equal(JSON.parse(equals.stdout).residentTools, 6);
+  assert.equal(JSON.parse(equals.stdout).residentTools, TOOLS.length);
   const separate = run(['budget', '--profile', 'lean']);
   assert.deepEqual(JSON.parse(equals.stdout), JSON.parse(separate.stdout));
 });

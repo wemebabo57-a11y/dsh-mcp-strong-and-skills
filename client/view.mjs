@@ -1,5 +1,5 @@
 /** Accessible native controls inherit the Harness theme and work without a UI dependency. */
-import { createKnowledgeEditor, KNOWLEDGE_EN, KNOWLEDGE_ZH } from './knowledge-view.mjs';
+import { clearFieldError, createKnowledgeEditor, KNOWLEDGE_EN, KNOWLEDGE_ZH, showFieldError } from './knowledge-view.mjs';
 export const SETTINGS_CSS = `
 .strong-settings{--ss-line:var(--dsw-alias-border-l2,#d5d8de);--ss-muted:var(--dsw-alias-label-secondary,#666);font:inherit;color:inherit;max-width:760px;padding:8px 0 28px}
 .strong-settings *{box-sizing:border-box}.strong-settings h2{font:inherit;font-size:22px;font-weight:650;letter-spacing:-.03em;margin:0 0 8px}
@@ -10,7 +10,7 @@ export const SETTINGS_CSS = `
 .strong-settings__row label{display:block;font-size:14px;font-weight:550}.strong-settings__row select,.strong-settings__row input[type=number],.strong-settings__row input[type=text],.strong-settings textarea{font:inherit;color:inherit;background:transparent;border:1px solid var(--ss-line);border-radius:8px;min-height:38px;padding:8px 10px;width:100%}
 .strong-settings__row option{color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-layer-3,Canvas)}.strong-settings input[type=checkbox]{width:36px;height:22px;justify-self:end;accent-color:var(--dsw-alias-state-business-primary,#63764b);cursor:pointer}
 .strong-settings input:focus-visible,.strong-settings select:focus-visible,.strong-settings textarea:focus-visible,.strong-settings button:focus-visible,.strong-settings summary:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#63764b);outline-offset:3px}
-.strong-settings__row :disabled,.strong-settings textarea:disabled{opacity:.5;cursor:not-allowed}.strong-settings textarea{resize:vertical;min-height:78px;margin-top:10px}.strong-settings__footer{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:22px}
+.strong-settings__row :disabled,.strong-settings textarea:disabled{opacity:.5;cursor:not-allowed}.strong-settings[aria-busy=true] .strong-settings__control,.strong-settings[aria-busy=true] .strong-knowledge{opacity:.65}.strong-settings__label{display:flex;flex-direction:column;gap:2px;min-width:0}.strong-settings__control{display:flex;flex-direction:column;gap:4px;min-width:0}.strong-settings__field-error{color:var(--dsw-alias-state-error-primary,#b42318);font-size:12.5px;margin:0}.strong-settings__field-error[hidden]{display:none}.strong-settings textarea{resize:vertical;min-height:78px;margin-top:10px}.strong-settings__footer{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:22px}
 .strong-settings button{font:inherit;color:inherit;border:1px solid var(--ss-line);border-radius:8px;background:transparent;padding:8px 12px;cursor:pointer}.strong-settings button:disabled{opacity:.5;cursor:not-allowed}.strong-settings__status{min-height:24px;color:var(--ss-muted);font-size:13px}.strong-settings__error{color:var(--dsw-alias-state-error-primary,#b42318)}
 .strong-settings details{margin-top:24px}.strong-settings summary{font-size:14px;font-weight:550;cursor:pointer}.strong-settings__notice{padding:12px 14px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:8px;margin-top:14px!important}
 .strong-knowledge__field{margin:14px 0}.strong-knowledge label{display:block;font-size:13px;margin:0 0 6px}.strong-knowledge input,.strong-knowledge select{font:inherit;color:inherit;background:transparent;border:1px solid var(--ss-line);border-radius:8px;min-height:38px;padding:8px 10px;width:100%}.strong-knowledge button{margin:4px 8px 4px 0}.strong-knowledge summary{overflow-wrap:anywhere}.strong-knowledge textarea{margin-top:0}
@@ -68,6 +68,7 @@ export const EN = Object.freeze({
   design: 'Design preferences', brand: 'Allow brand colors', brandHint: 'Use brand colors when a project needs them.', intent: 'Brand intent', intentHint: 'Optional design direction, up to 200 characters. Saved when you leave the field.',
   advanced: 'Advanced limits', advancedHint: 'Custom limits override profile defaults. Number edits save when you leave the field.',
   maxOutputChars: 'Output characters', maxFiles: 'Files per scan', maxFileBytes: 'Bytes per file', maxSkillLoads: 'Skill loads per call',
+  invalidNumber: 'Enter a whole number between',
   reset: 'Use inherited settings',
   saved: 'Saved', saving: 'Saving…', refused: 'The change was refused. The saved profile values have been reloaded.', failed: 'Could not save. Check the connection and try again.',
 });
@@ -119,6 +120,7 @@ export const ZH = Object.freeze({
   design: '设计偏好', brand: '允许品牌色', brandHint: '项目需要时使用品牌色。', intent: '品牌意图', intentHint: '可选的设计方向，最多 200 字；离开输入框时保存。',
   advanced: '高级限制', advancedHint: '自定义限制优先于资源档位的默认值；离开数字输入框时保存。',
   maxOutputChars: '输出字符数', maxFiles: '每次扫描文件数', maxFileBytes: '单文件字节数', maxSkillLoads: '单次技能加载数',
+  invalidNumber: '请输入介于以下范围的整数：',
   reset: '恢复继承设置', saved: '已保存', saving: '正在保存…',
   refused: '更改未被接受，已重新加载保存的配置。', failed: '保存失败，请检查连接后重试。',
 });
@@ -145,55 +147,79 @@ export function createSettingsSection(h) {
           h('p', { className: 'strong-settings__hint' }, t('availabilityLogs'))));
     }
     const value = state.value;
-    const disabled = !state.writable || state.saving;
+    // Saving must not disable controls: a disabled control loses keyboard focus
+    // mid-edit. The section advertises aria-busy and a read-only style instead.
+    const disabled = !state.writable;
+    const busy = state.saving === true;
     const thinkingDisabled = disabled || value.enhancedThinking !== true;
     const fieldId = field => `${id}-${field}`;
     const hintId = field => `${fieldId(field)}-hint`;
-    function row(field, label, hint, control) {
+    const errorId = field => `${fieldId(field)}-error`;
+    // Only reference ids that actually exist: a hint is optional, and the
+    // inline error node is rendered for text and number fields.
+    const describedBy = (field, hint, error) => {
+      const ids = [hint ? hintId(field) : '', error ? errorId(field) : ''].filter(Boolean);
+      return ids.length ? { 'aria-describedby': ids.join(' ') } : {};
+    };
+    // A <p> inside <label> is invalid content and makes screen readers read the
+    // hint twice, so the hint is a sibling of the label inside the same cell.
+    function row(field, label, hint, control, error) {
       return h('div', { className: 'strong-settings__row', key: field },
-        h('div', null, h('label', { htmlFor: fieldId(field) }, t(label)),
-          hint ? h('p', { id: hintId(field), className: 'strong-settings__hint' }, t(hint)) : null), control);
+        h('div', { className: 'strong-settings__label' },
+          h('label', { htmlFor: fieldId(field) }, t(label)),
+          hint ? h('p', { id: hintId(field), className: 'strong-settings__hint' }, t(hint)) : null),
+        h('div', { className: 'strong-settings__control' }, control, error ?? null));
     }
     function select(field, label, hint, options, isDisabled = disabled) {
       return row(field, label, hint, h('select', {
         id: fieldId(field), value: value[field], disabled: isDisabled,
-        'aria-describedby': hintId(field), onChange: event => { void props.set(field, event.currentTarget.value); },
+        ...describedBy(field, hint, false), onChange: event => { void props.set(field, event.currentTarget.value); },
       }, ...options.map(([choice, key]) => h('option', { key: choice, value: choice }, t(key)))));
     }
     function text(field, label, hint, maxLength, placeholder, isDisabled = disabled) {
+      const id = errorId(field);
       return row(field, label, hint, h('input', {
         key: `${field}:${value[field] ?? ''}`, id: fieldId(field), type: 'text', maxLength, placeholder,
-        defaultValue: value[field] ?? '', disabled: isDisabled, 'aria-describedby': hintId(field),
+        defaultValue: value[field] ?? '', disabled: isDisabled, ...describedBy(field, hint, true),
+        onInput: event => { clearFieldError(event.currentTarget, id); },
         onBlur: event => {
           const input = event.currentTarget;
           if (input.value !== (value[field] ?? '')) {
             void props.set(field, input.value).then(accepted => { if (!accepted) input.value = value[field] ?? ''; });
           }
         },
-      }));
+      }), h('p', { className: 'strong-settings__field-error', id, role: 'alert', hidden: true }, ''));
     }
     function toggle(field, label, hint, isDisabled = disabled) {
       return row(field, label, hint, h('input', {
         id: fieldId(field), type: 'checkbox', role: 'switch', checked: value[field] === true,
-        disabled: isDisabled, 'aria-describedby': hintId(field),
+        disabled: isDisabled, ...describedBy(field, hint, false),
         onChange: event => { void props.set(field, event.currentTarget.checked); },
       }));
     }
     function limit(field, min, max) {
+      const id = errorId(field);
       return row(field, field, null, h('input', {
         // The key adopts externally saved values while allowing an incomplete local edit until blur.
         key: `${field}:${value[field]}`, id: fieldId(field), type: 'number', min, max, step: 1,
-        defaultValue: value[field], disabled,
+        defaultValue: value[field], disabled, ...describedBy(field, null, true),
+        onInput: event => { clearFieldError(event.currentTarget, id); },
         onBlur: event => {
           const input = event.currentTarget;
-          if (input.value !== String(value[field])) {
-            if (input.value === '' || !input.checkValidity()) { input.reportValidity(); input.value = String(value[field]); return; }
-            void props.set(field, Number(input.value)).then(accepted => { if (!accepted) input.value = String(value[field]); });
+          if (input.value === String(value[field])) { clearFieldError(input, id); return; }
+          const next = Number(input.value);
+          // Keep the typed text and the message visible: clearing it on the spot
+          // leaves the user without the reason the value was refused.
+          if (input.value.trim() === '' || !Number.isInteger(next) || next < min || next > max || !input.checkValidity()) {
+            showFieldError(input, id, `${t('invalidNumber')} ${min}–${max}`);
+            return;
           }
+          clearFieldError(input, id);
+          void props.set(field, next).then(accepted => { if (!accepted) input.value = String(value[field]); });
         },
-      }));
+      }), h('p', { className: 'strong-settings__field-error', id, role: 'alert', hidden: true }, ''));
     }
-    return h('section', { className: 'strong-settings', 'aria-labelledby': headingId, 'aria-busy': state.saving },
+    return h('section', { className: 'strong-settings', 'aria-labelledby': headingId, 'aria-busy': busy ? 'true' : 'false' },
       h('h2', { id: headingId }, t('title')),
       h('p', { className: 'strong-settings__intro' }, t('intro')),
       h('p', { className: 'strong-settings__hint' }, t('persistence')),
@@ -246,21 +272,23 @@ export function createSettingsSection(h) {
           limit('maxFileBytes', 1024, 262144), limit('maxSkillLoads', 1, 2))),
       h('div', { className: 'strong-settings__group' }, h('h3', null, t('design')),
         toggle('allowBrandColors', 'brand', 'brandHint'),
-        h('label', { htmlFor: fieldId('brandIntent') }, t('intent')),
-        h('p', { className: 'strong-settings__hint', id: hintId('brandIntent') }, t('intentHint')),
-        h('textarea', {
+        row('brandIntent', 'intent', 'intentHint', h('textarea', {
           key: `brandIntent:${value.brandIntent ?? ''}`, id: fieldId('brandIntent'),
           maxLength: 200, rows: 2, defaultValue: value.brandIntent ?? '', disabled,
           'aria-describedby': hintId('brandIntent'),
+          onInput: event => { clearFieldError(event.currentTarget, errorId('brandIntent')); },
           onBlur: event => {
             const input = event.currentTarget;
             if (input.value !== (value.brandIntent ?? '')) {
               void props.set('brandIntent', input.value).then(accepted => { if (!accepted) input.value = value.brandIntent ?? ''; });
             }
           },
-        })),
-      h(KnowledgeEditor, { text: value.knowledgeConfig ?? '', disabled, set: props.set, t, surfaceId: id }),
+        }), h('p', { className: 'strong-settings__field-error', id: errorId('brandIntent'), role: 'alert', hidden: true }, ''))),
+      // update() merges inside the controller's per-field queue; refresh() repaints
+      // local outcomes that are not part of the saved snapshot.
+      h(KnowledgeEditor, { text: value.knowledgeConfig ?? '', disabled, busy, set: props.set, update: props.update, refresh: props.refresh, t, surfaceId: id }),
       h('div', { className: 'strong-settings__footer' },
+        // Reset restores inherited values; project cards and knowledge sources are not inherited state.
         h('button', { type: 'button', disabled, onClick: () => { void props.reset(); } }, t('reset')),
         h('div', { className: `strong-settings__status${state.error ? ' strong-settings__error' : ''}`, role: state.error ? 'alert' : 'status', 'aria-live': 'polite' },
           state.saving ? t('saving') : state.error ? (EN[state.error] ? t(state.error) : state.error) : state.notice ? t(state.notice) : '')));

@@ -106,15 +106,15 @@ export const WEB_OPEN_CACHE_BYTES = OPEN_CACHE_BYTES;
 
 export const WEB_TOOL = Object.freeze({
   name: 'strong_web',
-  description: '联网搜索与抓正文，不启动浏览器；search 返回 id/标题/网址/摘要，open 用 target（如 r1）或网址；maxChars 500–20000。',
+  description: '联网搜索与抓正文：search 出 r1 等 id 与摘要，open 用 id 或网址。',
   inputSchema: {
     type: 'object',
     properties: {
       action: { type: 'string', enum: ['search', 'open'] },
       query: { type: 'string', maxLength: 500 },
       target: { type: 'string', maxLength: 2000 },
-      limit: { type: 'integer', minimum: 1, maximum: WEB_SEARCH_LIMIT },
-      maxChars: { type: 'integer', minimum: 500, maximum: 20000 },
+      limit: { type: 'integer', maximum: WEB_SEARCH_LIMIT },
+      maxChars: { type: 'integer' },
     },
     required: ['action'],
     additionalProperties: false,
@@ -134,7 +134,7 @@ function rootEntry(root, create = false) {
   let entry = cache.get(key);
   if (!entry && !create) return null;
   if (!entry) {
-    entry = { at: Date.now(), searches: new Map(), recent: [], latestAt: 0 };
+    entry = { at: Date.now(), searches: new Map(), recent: [] };
     cache.set(key, entry);
   }
   entry.at = Date.now();
@@ -166,9 +166,20 @@ function rememberSearch(root, query, results) {
   // Keep the last few searches so an alias from an older search still resolves
   // while its row is inside CACHE_TTL; the newest row keeps winning.
   entry.recent = [{ at: now, results }, ...entry.recent.filter(item => item.results !== results)].slice(0, ALIAS_HISTORY);
-  entry.latestAt = now;
   for (const [key, value] of entry.searches) if (now - value.at > CACHE_TTL) entry.searches.delete(key);
   while (entry.searches.size > CACHE_LIMIT) entry.searches.delete(entry.searches.keys().next().value);
+}
+
+// A cache hit still handed the model these r1..rN ids, so the alias row has to
+// be the one that resolves them. Refreshing only `recent` (not the search entry
+// itself) keeps the documented rule that a hit does not extend the search TTL.
+function touchAliasRow(root, results) {
+  const entry = rootEntry(root);
+  if (!entry) return;
+  const existing = entry.recent.find(item => item.results === results);
+  if (!existing) return;
+  existing.at = Date.now();
+  entry.recent = [existing, ...entry.recent.filter(item => item !== existing)];
 }
 
 function recallSearch(root, query) {
@@ -230,15 +241,17 @@ function findByAlias(root, alias) {
   const entry = rootEntry(root);
   if (!entry) return null;
   const now = Date.now();
-  let expired = false;
+  let stale = false;
   // Newest search first, then fall back to older rows still inside TTL.
   for (const item of entry.recent) {
-    if (now - item.at > CACHE_TTL) { expired = true; continue; }
     const hit = item.results.find(result => result.id === alias);
-    if (hit) return hit;
+    if (!hit) continue;
+    if (now - item.at > CACHE_TTL) { stale = true; continue; }
+    return hit;
   }
-  // Distinguishes "never searched" from "searched but the cache expired".
-  return expired ? { expired: true } : null;
+  // Only an alias that really was issued (in a row that has since aged out) is
+  // "expired"; an id nobody ever returned is unknown, which is a different fix.
+  return stale ? { expired: true } : null;
 }
 
 export function clearWebCache() {
@@ -642,7 +655,12 @@ async function search(query, limit, signal, { root = '', allowPrivate = false } 
   if (!trimmed) throw new WorkspaceError('INVALID_ARGUMENTS', 'search 需要 query。');
   signal?.throwIfAborted?.();
   const cached = recallSearch(root, trimmed);
-  if (cached) return cached.slice(0, limit);
+  if (cached) {
+    // Without this the alias rows keep pointing at whatever search ran last, so
+    // open r1 would silently fetch a page from a different query.
+    touchAliasRow(root, cached);
+    return cached.slice(0, limit);
+  }
   const { results: raw, errors, timedOut } = await raceEngines(SEARCH_ENGINES, trimmed, { signal, allowPrivate });
   if (!raw.length) {
     throw new WorkspaceError('WEB_SEARCH_FAILED', '搜索没有拿到结果。'

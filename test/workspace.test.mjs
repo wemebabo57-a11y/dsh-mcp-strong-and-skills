@@ -48,7 +48,9 @@ test('literal case insensitive search and numbered Unicode excerpts', async (t) 
 test('rejects traversal, absolute paths, Git metadata, secrets, symlinks, and junctions', async (t) => {
   const root = await fixture(t, { 'safe.txt': 'safe', '.env': 'private', 'credentials.json': '{"key":"secret"}', 'server.pem': 'private' });
   const workspace = new Workspace(root);
-  for (const name of ['../outside', '..\\outside', '/etc/passwd', 'C:\\Windows', '.git/config', '.env', '.env.local', 'credentials.json', '.credentials-cache', '.credentials.json', '.npmrc', '.netrc', '.ssh/config', '.aws/credentials', 'server.pem', 'key.key']) {
+  // 'server.pem::$DATA' names the default NTFS data stream of server.pem, so a
+  // colon inside a segment must not reach the file the name rules reject.
+  for (const name of ['../outside', '..\\outside', '/etc/passwd', 'C:\\Windows', '.git/config', '.env', '.env.local', 'credentials.json', '.credentials-cache', '.credentials.json', '.npmrc', '.netrc', '.ssh/config', '.aws/credentials', 'server.pem', 'server.pem::$DATA', 'server.pem:$DATA', 'key.key', 'key.key::$DATA']) {
     await assert.rejects(workspace.run({ action: 'read', path: name }), (error) => ['INVALID_PATH', 'PATH_ESCAPE', 'SECRET_PATH'].includes(error.code), name);
   }
   const outside = await fixture(t, { 'private.txt': 'OUTSIDE_SECRET' });

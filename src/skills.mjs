@@ -12,6 +12,9 @@ const ROUTES = [
   ['browser-automation', '真实浏览器页面查看、截图、鼠标与键盘操作', ['浏览器', '网页', '截图', '点击', '鼠标', '拖拽', '表单', '自动化', 'browser', 'webpage', 'screenshot', 'click', 'mouse', 'drag', 'form', 'automation', 'chromium']],
   ['shell-safety', '命令执行的最小权限、引用、超时与路径边界', ['shell', 'bash', '命令', '终端', '超时', '引号', '沙箱', '进程', 'command', 'terminal', 'timeout', 'quoting', 'sandbox', 'spawn']],
   ['desktop-automation', 'Windows 桌面与软件的真实鼠标、键盘、窗口和截图操作', ['桌面', '窗口', '软件', '应用', '全局', '鼠标', '键盘', '屏幕', '截屏', 'desktop', 'window', 'application', 'global', 'mouse', 'keyboard', 'screen', 'monitor']],
+  ['git-workflow', '提交粒度、分支、合并冲突与发布标签', ['git', '提交', '分支', '合并', '冲突', '版本', '标签', 'commit', 'branch', 'merge', 'conflict', 'rebase', 'tag', 'changelog']],
+  ['api-design', '接口契约、错误语义与向后兼容演进', ['api', '接口', '契约', '错误码', '幂等', 'rest', 'graphql', 'endpoint', '契约设计']],
+  ['data-migration', '表结构与生产数据的可回滚迁移、双写与回填', ['迁移', '表结构', '回填', '双写', '数据迁移', 'schema', 'migration', 'backfill', 'dual-write', 'rollback']],
 ];
 
 export const SKILL_CATALOG = Object.freeze(ROUTES.map(([id, description]) => Object.freeze({ id, description })));

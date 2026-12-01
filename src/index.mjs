@@ -120,7 +120,7 @@ export function apply(ctx, options = {}) {
       name: tool.name, description: tool.description, parameters: portableSchema(tool.inputSchema),
       output: { schema: { type: 'object', additionalProperties: true },
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }, ...(value && typeof value === 'object' ? screenshotBlocks.get(value) ?? [] : [])] },
-      isConcurrencySafe: () => tool.name !== 'strong_shell' && tool.name !== 'strong_desktop',
+      isConcurrencySafe: () => !['strong_shell', 'strong_desktop'].includes(tool.name),
       async execute(args, execution) {
         execution.signal.throwIfAborted();
         const root = execution.agent
@@ -129,7 +129,10 @@ export function apply(ctx, options = {}) {
         // Resolve caller cwd on each call: session directory changes must take effect.
         // Shell executions inherit the host session's sandbox policy; failures fail closed.
         const sandbox = tool.name === 'strong_shell' ? await resolveShellSandbox(ctx, execution, root) : null;
-        let value = await new StrongEngine(root, currentConfig()).call(tool.name, args, { signal: execution.signal, sandbox });
+        // The agent identity scopes the in-memory task list: two sessions on the same
+        // directory must not share one plan.
+        const owner = execution.agent ?? null;
+        let value = await new StrongEngine(root, currentConfig()).call(tool.name, args, { signal: execution.signal, sandbox, owner });
         if (tool.name === 'strong_browse' || tool.name === 'strong_desktop') {
           const attached = await attachScreenshot(ctx, execution, value, tool.name);
           value = attached.value;

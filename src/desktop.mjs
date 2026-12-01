@@ -540,7 +540,10 @@ while ($true) {
       'close' { $result = [DshDesktop]::WindowAction('close', [string]$request.target, [long]$request.hwnd) }
       default { throw "Unknown desktop action: $action" }
     }
-    Send-Line ('@@DSH_DESKTOP_RESULT@@' + ($result | ConvertTo-Json -Compress -Depth 8))
+    # -InputObject keeps a collection a collection: piping one window into
+    # ConvertTo-Json collapses it to a bare object, and an empty collection to
+    # an empty string, which the Node side then read as "no windows".
+    Send-Line ('@@DSH_DESKTOP_RESULT@@' + (ConvertTo-Json -InputObject @($result) -Compress -Depth 8))
   } catch {
     $message = $_.Exception.Message
     $json = @{ error = $message } | ConvertTo-Json -Compress
@@ -596,7 +599,9 @@ async function createSession(root) {
   // PowerShell writes stderr in the console code page (GBK on zh-CN Windows);
   // decoding the raw stream as UTF-8 turned every crash report into mojibake.
   // Keep raw bytes and let decodeBytes try strict UTF-8 first, then GBK.
-  const stderrTail = () => decodeBytes(instance.stderr, { trimTail: true }).trim();
+  // The 16 KiB cap cuts the buffer, so the first character is often half of a
+  // multi-byte character; trimLead drops the resulting replacement character.
+  const stderrTail = () => decodeBytes(instance.stderr, { trimLead: true, trimTail: true }).trim();
   let readyResolve;
   let readyReject;
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
@@ -723,7 +728,15 @@ function hasPoint(args) {
   return x;
 }
 
+// ConvertTo-Json -InputObject @($result) always emits an array, so unwrap the
+// single-value actions and keep collections as collections.
+function unwrapSingle(value) {
+  if (!Array.isArray(value)) return value;
+  return value.length ? value[0] : null;
+}
+
 function normalizePoint(value) {
+  value = unwrapSingle(value) || {};
   const point = value && typeof value === 'object' ? value : {};
   return { x: Number(point.X ?? point.x ?? 0), y: Number(point.Y ?? point.y ?? 0) };
 }
@@ -838,7 +851,7 @@ export async function runDesktopTool(args, { root = process.cwd(), signal } = {}
   if (['activate', 'minimize', 'maximize', 'restore', 'close'].includes(action)) {
     if (!args.target && !args.hwnd) throw new WorkspaceError('INVALID_ARGUMENTS', action + ' 需要 target 或 hwnd。');
     const window = await request(root, { action, target: args.target ?? '', hwnd: args.hwnd ?? 0 }, signal);
-    return { action, window: normalizeWindow(window) };
+    return { action, window: normalizeWindow(unwrapSingle(window)) };
   }
   throw new WorkspaceError('INVALID_ARGUMENTS', '未知桌面操作：' + action);
 }

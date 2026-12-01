@@ -82,7 +82,7 @@ function fitOutput(result, budget) {
   result.truncated = Boolean(result.truncated);
   return fitResult(result, budget, { hint: 'Output capped; narrow the path/query or request a smaller range.' });
 }
-async function runGit(root, args, { signal, maxBytes = 1024 * 1024, timeoutMs = 10000 } = {}) {
+export async function runGit(root, args, { signal, maxBytes = 1024 * 1024, timeoutMs = 10000 } = {}) {
   abortIfNeeded(signal);
   return new Promise((resolve, reject) => {
     const git = findTrustedExecutable('git', { workspaceRoot: root });
@@ -244,6 +244,12 @@ export class Workspace {
     // Treat either separator as a separator, including when inspecting on Linux.
     const segments = input.split(/[/\\]+/).filter((part) => part && part !== '.');
     if (segments.includes('..')) throw new WorkspaceError('PATH_ESCAPE', 'Parent traversal is not allowed.');
+    // Windows resolves 'name.ext::$DATA' to the default data stream of
+    // 'name.ext', so a colon inside a segment re-opens a file that the name
+    // rules below just rejected (note.pem::$DATA returned the private key).
+    if (segments.some((part) => part.includes(':'))) {
+      throw new WorkspaceError('INVALID_PATH', 'Colons are not allowed in workspace paths (Windows data stream syntax).');
+    }
     if (segments.some(deniedSegment)) throw new WorkspaceError('SECRET_PATH', 'Secret and Git metadata paths are excluded.');
     const target = path.resolve(root, ...segments);
     if (!inside(root, target)) throw new WorkspaceError('PATH_ESCAPE', 'Path is outside the workspace.');
@@ -518,7 +524,13 @@ export class Workspace {
       if (!selected.stat.isFile()) throw new WorkspaceError('INVALID_PATH', 'Read requires a file path.');
       const content = await this._text(root, selected.relative, stats, signal, cache);
       result.lines = [];
-      if (content !== null) {
+      if (content === null) {
+        // An unreadable file must not look like an empty one: report why and
+        // mark the result as partial so callers stop treating it as complete.
+        const reason = Object.keys(stats.skipped).sort((a, b) => stats.skipped[b] - stats.skipped[a])[0] ?? 'unavailable';
+        result.hint = `The file was not read as text (${reason}); nothing was returned. Raise maxFileBytes for large files, or pick another path.`;
+        truncated = true;
+      } else {
         const lines = content.split(/\r?\n/);
         result.totalLines = lines.length;
         if (start > lines.length) {
@@ -559,7 +571,9 @@ export class Workspace {
               const parsed = JSON.parse(content);
               const scripts = parsed?.scripts && typeof parsed.scripts === 'object' && !Array.isArray(parsed.scripts) ? parsed.scripts : {};
               const names = Object.keys(scripts).sort().filter((key) => typeof scripts[key] === 'string');
-              const selectedNames = names.slice(0, 40);
+              const cap = Math.max(1, Math.min(limit, 200));
+              const selectedNames = names.slice(0, cap);
+              if (names.length > selectedNames.length) truncated = true;
               result.packages.push({ path: name, scripts: Object.fromEntries(selectedNames.map((key) => [clip(key, 100), clip(scripts[key], 300)])) });
             } catch { recordSkip(stats, 'invalidJson'); }
           } else if (configPattern.test(basename) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(name)) {

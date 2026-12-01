@@ -20,7 +20,7 @@ test('bounded canonical results remain valid JSON and disclose truncation', () =
 test('profiles enforce hard bounds without hidden model calls', () => {
   for (const profile of ['lean', 'balanced', 'thorough']) {
     const report = budgetReport({ profile });
-    assert.equal(report.residentTools, 6);
+    assert.equal(report.residentTools, TOOLS.length);
     assert.equal(report.residentSkillBodies, 0);
     assert.ok(report.approximateResidentTokens < 1600);
   }
@@ -53,7 +53,7 @@ test('expanded and compact budgets account for the active policy and schemas', a
   assert.deepEqual(toolsForConfig({ shellTool: true }), [...TOOLS, SHELL_TOOL]);
   assert.deepEqual(toolsForConfig({ ...compactOptions, shellTool: true }), [...BASE_TOOLS, SHELL_TOOL]);
   const withShell = budgetReport({ shellTool: true, shellBackend: 'git-bash' });
-  assert.equal(withShell.residentTools, 7);
+  assert.equal(withShell.residentTools, TOOLS.length + 1);
   assert.match(buildPolicy({ shellTool: true, shellBackend: 'git-bash' }), /strong_shell/);
   assert.equal(compact.residentTools, 2);
   assert.equal(compact.policyChars, POLICY.length);
@@ -77,7 +77,7 @@ test('strong tools are the default route and an enabled shell is routed, not off
   assert.match(POLICY, /技能先用 strong_skill/);
   assert.match(POLICY, /仓库上下文用 strong_context/);
   assert.match(base, /代码用 strong_code\/strong_review/);
-  assert.match(base, /联网先 strong_web search 再 open/);
+  assert.match(base, /联网用 strong_web/);
   // Never advertise a tool the active configuration does not register.
   assert.doesNotMatch(base, /strong_shell/);
   assert.doesNotMatch(buildPolicy({ toolSet: 'compact' }), /strong_code|strong_review|strong_web|strong_browse|strong_shell/);
@@ -98,15 +98,15 @@ test('resident policy text stays inside the published token ceiling', () => {
   const expanded = budgetReport();
   assert.ok(expanded.policyChars <= 600, String(expanded.policyChars));
   assert.ok(estimateTokens(buildPolicy()) <= 480, String(estimateTokens(buildPolicy())));
-  // Raised from 1500 in 0.4.4 line: strong_context gained the documented
-  // brandIntent/allowBrandColors parameters (~50 chars of schema).
-  assert.ok(expanded.approximateResidentTokens <= 1520, String(expanded.approximateResidentTokens));
+  // Raised from 1520 in 0.4.5-preview.1: strong_task/strong_git add
+  // three schemas (~280 tokens) that replace hand-rolled shell calls.
+  assert.ok(expanded.approximateResidentTokens <= 1650, String(expanded.approximateResidentTokens));
   assert.ok(budgetReport({ toolSet: 'compact' }).approximateResidentTokens < 850);
   const desktop = budgetReport({ desktopTool: true });
   assert.ok(desktop.policyChars <= 650, String(desktop.policyChars));
-  assert.ok(desktop.approximateResidentTokens < 2100, String(desktop.approximateResidentTokens));
+  assert.ok(desktop.approximateResidentTokens < 2250, String(desktop.approximateResidentTokens));
   const combined = budgetReport({ desktopTool: true, shellTool: true });
-  assert.ok(combined.approximateResidentTokens < 2450, String(combined.approximateResidentTokens));
+  assert.ok(combined.approximateResidentTokens < 2550, String(combined.approximateResidentTokens));
 });
 
 test('fresh config snapshots update budgets and profile limits without retaining stale defaults', () => {
@@ -115,7 +115,7 @@ test('fresh config snapshots update budgets and profile limits without retaining
   const initial = budgetReport(snapshotConfig(references));
   assert.equal(initial.maxResultChars, 6000);
   assert.equal(initial.maxFiles, 800);
-  assert.equal(initial.residentTools, 6);
+  assert.equal(initial.residentTools, TOOLS.length);
   state.profile = 'lean';
   state.enhancedThinking = false;
   state.toolSet = 'compact';
@@ -163,7 +163,7 @@ test('web, browser, desktop and builtin shell are opt-in and independently gated
   assert.equal(names(toolsForConfig()).includes('strong_desktop'), false);
   assert.equal(names(toolsForConfig({ desktopTool: true })).includes('strong_desktop'), true);
   assert.equal(names(toolsForConfig({ desktopTool: true, toolSet: 'compact' })).includes('strong_desktop'), false);
-  assert.equal(budgetReport({ desktopTool: true }).residentTools, 7);
+  assert.equal(budgetReport({ desktopTool: true }).residentTools, TOOLS.length + 1);
   const desktopPolicy = buildPolicy({ desktopTool: true, enhancedThinking: false });
   assert.ok(desktopPolicy.includes('strong_desktop：' + DESKTOP_POLICY));
   assert.ok(DESKTOP_TOOL.description.includes(DESKTOP_POLICY));

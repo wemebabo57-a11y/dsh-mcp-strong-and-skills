@@ -1,6 +1,22 @@
 # DeepSeek Harness compatibility
 
-Initial contract review on 2026-10-24; updated for 0.4.4-1130 on 2026-11-29, for 0.4.4 on 2026-11-29, for 0.4.4-preview.2 on 2026-11-24, for 0.4.4-preview.1 on 2026-11-23 and for v0.4.3 on 2026-11-22 against official upstream source and real DSH 0.2.1-rc.3/rc.5 components (rc.3-compatible contracts).
+Initial contract review on 2026-10-24; updated for 0.4.5-preview.1 on 2026-12-01, for 0.4.4-1130 on 2026-11-29, for 0.4.4 on 2026-11-29, for 0.4.4-preview.2 on 2026-11-24, for 0.4.4-preview.1 on 2026-11-23 and for v0.4.3 on 2026-11-22 against official upstream source and real DSH 0.2.1-rc.3/rc.5 components (rc.3-compatible contracts).
+
+## 0.4.5-preview.1 security closure, skills and read-only git — 2026-12-01
+
+Version 0.4.5-preview.1 is a preview of the 0.4.5 line. The default tool surface grows from six to eight entries (`strong_task`, `strong_git`), and the on-demand skill catalog from eleven to fourteen. No configuration key, budget gate, CLI flag or sandbox mode changes, so existing profiles need no migration. `strong_shell` and `strong_desktop` remain optional entries; with Shell enabled the surfaced count is nine, with both ten.
+
+**Security closure.** Workspace path resolution rejects colons inside any segment, because Windows resolves `note.pem::$DATA` to the default data stream of `note.pem` and previously bypassed the `.pem`/`id_rsa` exclusion. `strong_browse` no longer guards only its initial CDP target: a local policy proxy and `Target.setAutoAttach` route every new window, subframe navigation and `ws://`/`wss://` connection through `assertPublicUrl`, pinning the resolved address. `webAllowPrivate: true` still permits loopback and private ranges. The protection is address pinning plus request gating, not a network namespace; a DNS-rebinding attacker who controls resolution timing is out of scope.
+
+**Tool surface.** `strong_task` stores at most 50 items per session in process memory and requires an explicit `tasks` array on `set`; omitting it is an error rather than a silent clear. `strong_git` exposes read-only `status/diff/log/show/blame` only: `add`, `commit` and `stash` are absent from the schema, so repository mutation stays with host tools and is not implied to be sandboxed by this plugin. Both tools are registered in `expanded` mode with the other work tools.
+
+**Shell semantics.** File redirection is bounded at 64 MiB per file with 64 KiB incremental flushes; reaching the cap keeps the written prefix and reports truncation on stderr instead of buffering until `join` throws. Arithmetic shifts wrap at 64 bits via BigInt. `exec 3>f` persists the descriptor in the scope so later `>&3` writes succeed. `set -C` blocks clobbering an existing file and `>|` overrides it. `pushd`/`popd` synchronize the host working directory used by external commands. The regex safety gate also rejects repeated quantified atoms without grouping (`a*a*a*b`), which previously reached V8 and blocked the event loop.
+
+**Budgets.** Resident estimates: default **1,462** tokens (eight entries, down from 1,515 at six), compact **502**, Shell **1,764**, desktop **2,019**, Shell plus desktop **2,338**, Claude mode **1,587**, all three extension modes **1,756**, compact plus Shell **820**, compact plus plan **591**, Flash **1,516**, Pro **1,515**. The gate ceilings (1,600 default, 650 compact, 1,900 Shell) are unchanged; the two new schemas are offset by compressing existing descriptions.
+
+**Skills.** `git-workflow`, `api-design` and `data-migration` join the catalog; `refactor` and `shell-safety` were rewritten. Bodies remain 100–1800 characters and the per-call load limit remains 1–2.
+
+**Verification.** All **523 tests** pass on Windows with Node.js 24.15.0, as do the syntax and client bundle checks. Browser SSRF was exercised end to end against real Edge: a private-network popup and a private WebSocket produced no outbound connections under the default policy, and both succeeded with `webAllowPrivate`. No model inference or real keyboard/mouse acceptance run was performed.
 
 ## 0.4.4-1130 silent-failure fixes — 2026-11-29
 

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { resolveConfig } from '../src/config.mjs';
-import { createSettingsController, SETTINGS_FIELDS, validateSetting } from '../client/controller.mjs';
+import { createSettingsController, RESET_ALIASES, RESET_FIELDS, SETTINGS_FIELDS, validateSetting } from '../client/controller.mjs';
 import { createClientPlugin } from '../client/index.mjs';
 import { EN, ZH } from '../client/view.mjs';
 
@@ -93,7 +93,9 @@ test('invalid UI values never reach the Host and reset clears overrides atomical
   }
   assert.equal(f.writes.length, 0);
   assert.equal(await controller.reset(), true);
-  assert.deepEqual(f.writes[0], { ops: SETTINGS_FIELDS.map(field => ({ op: 'unset', path: [field] })) });
+  assert.deepEqual(f.writes[0], { ops: [...RESET_FIELDS.map(field => ({ op: 'unset', path: [field] })), ...RESET_ALIASES.map(field => ({ op: 'unset', path: [field] }))] });
+  assert.equal(f.writes[0].ops.some(operation => operation.path[0] === 'knowledgeConfig'), false, 'project cards and knowledge sources are user content, not inherited defaults');
+  assert.equal(f.writes[0].ops.some(operation => operation.path[0] === 'bashTool'), true, 'legacy profiles must not revive the shell from bashTool after a reset');
   controller.dispose();
 });
 
@@ -507,4 +509,141 @@ test('packaged bundle is fresh, registers lazily, and runs the same client surfa
   }
   ui.dispose();
   assert.equal(f.listeners.size, 0);
+});
+test('a corrupted knowledgeConfig degrades to a read-only notice instead of breaking the section', async () => {
+  const f = fixture();
+  const ui = pluginFixture(f.form);
+  const raw = '{"projects":[{"root":"/work/a"}';
+  f.form.publish({ value: { ...f.form.getSnapshot().value, knowledgeConfig: raw } });
+  let tree = ui.render();
+  assert.ok(content(tree).includes(EN.knowledgeDamaged));
+  assert.ok(content(tree).includes(EN.knowledgeRestoreMissing));
+  const textarea = descendants(tree).find(node => node.type === 'textarea' && node.props.readOnly === true);
+  assert.equal(textarea.props.defaultValue, raw);
+  assert.equal(descendants(tree).find(node => node.type === 'button' && content(node) === EN.knowledgeRestore).props.disabled, true);
+  // The rest of the form still renders and the reason stays readable.
+  assert.ok(control(tree, 'enhancedThinking'));
+  const error = ui.registrations.get('settings.section').options.inject().hooks.strongSettings.getSnapshot().error;
+  assert.ok(error.length > 0);
+
+  // Recovering needs an earlier decodable value, which a successful render records.
+  const value = JSON.stringify({ projects: [{ root: '/work/a', name: 'A', notes: '' }], libraries: [] });
+  assert.equal(await ui.registrations.get('settings.section').options.inject().set('knowledgeConfig', value), true);
+  tree = ui.render();
+  assert.equal(content(tree).includes(EN.knowledgeDamaged), false);
+  f.form.publish({ value: { ...f.form.getSnapshot().value, knowledgeConfig: '{oops' } });
+  assert.equal(content(ui.render()).includes(EN.knowledgeDamaged), true);
+  const restore = descendants(ui.render()).find(node => node.type === 'button' && content(node) === EN.knowledgeRestore);
+  assert.equal(restore.props.disabled, false);
+  restore.props.onClick();
+  await tick();
+  await tick();
+  assert.equal(JSON.parse(f.form.getSnapshot().value.knowledgeConfig).projects[0].root, '/work/a');
+  assert.equal(content(ui.render()).includes(EN.knowledgeDamaged), false);
+  ui.dispose();
+});
+
+test('resetting inherited settings keeps project cards and knowledge sources', async () => {
+  const f = fixture();
+  const controller = createSettingsController(f.form);
+  const value = JSON.stringify({ projects: [{ root: '/work/a', name: 'A', notes: '' }], libraries: [] });
+  assert.equal(await controller.update('knowledgeConfig', () => value), true);
+  assert.equal(await controller.reset(), true);
+  const fields = f.writes.at(-1).ops.map(operation => operation.path[0]);
+  assert.equal(fields.includes('knowledgeConfig'), false);
+  assert.ok(fields.includes('enhancedThinking'));
+  controller.dispose();
+});
+
+test('concurrent knowledge saves merge against the Host value instead of a render snapshot', async () => {
+  const f = fixture();
+  const ui = pluginFixture(f.form);
+  const forms = () => descendants(ui.render()).filter(node => node.type === 'form');
+  const submit = (form, values) => form.props.onSubmit({
+    preventDefault() {},
+    currentTarget: { elements: { namedItem: name => ({ value: values[name] ?? '' }) } },
+  });
+  const add = forms().find(form => descendants(form).some(node => node.props.name === 'root'));
+  // Both clicks land before either save settles: the second must merge into the first.
+  submit(add, { root: '/work/one', name: 'One' });
+  submit(add, { root: '/work/two', name: 'Two' });
+  for (let index = 0; index < 6; index += 1) await tick();
+  assert.deepEqual(JSON.parse(f.form.getSnapshot().value.knowledgeConfig).projects.map(project => project.root), ['/work/one', '/work/two']);
+  ui.dispose();
+});
+
+test('a refused knowledge save explains itself inside the edited form', async () => {
+  const f = fixture();
+  const ui = pluginFixture(f.form);
+  const value = JSON.stringify({ projects: [], libraries: [{ id: 'docs', name: 'Docs', kind: 'local', location: '/work/docs', scope: 'global', ref: '' }] });
+  assert.equal(await ui.registrations.get('settings.section').options.inject().set('knowledgeConfig', value), true);
+  const form = descendants(ui.render()).filter(node => node.type === 'form').find(node => descendants(node).some(child => child.props.name === 'id' && child.props.defaultValue === ''));
+  form.props.onSubmit({
+    preventDefault() {},
+    currentTarget: { elements: { namedItem: name => ({ value: { id: 'docs', name: 'Second', kind: 'local', location: '/work/second', scope: 'global' }[name] ?? '' }) } },
+  });
+  await tick();
+  await tick();
+  assert.ok(content(ui.render()).includes('Library IDs must be unique'));
+  assert.equal(f.writes.length, 1);
+  ui.dispose();
+});
+
+test('a save in flight marks the section busy without disabling the controls being edited', async () => {
+  const f = fixture();
+  const ui = pluginFixture(f.form);
+  let release;
+  f.form.set = (field, value) => new Promise(resolve => {
+    release = () => { f.form.publish({ value: { ...f.form.getSnapshot().value, [field]: value } }); resolve(true); };
+  });
+  const idle = ui.render();
+  const editable = new Set(descendants(idle).filter(node => ['input', 'select', 'textarea'].includes(node.type) && node.props.disabled !== true).map(node => node.props.id));
+  control(idle, 'brandIntent').props.onBlur({ currentTarget: { value: 'warm neutrals' } });
+  await tick();
+  const busy = ui.render();
+  assert.equal(descendants(busy).find(node => node.type === 'section').props['aria-busy'], 'true');
+  for (const node of descendants(busy).filter(node => editable.has(node.props.id))) assert.notEqual(node.props.disabled, true, node.props.id);
+  release();
+  await tick();
+  assert.equal(descendants(ui.render()).find(node => node.type === 'section').props['aria-busy'], 'false');
+  ui.dispose();
+});
+
+test('hints are siblings of labels and every aria-describedby reference resolves', () => {
+  const f = fixture();
+  const ui = pluginFixture(f.form);
+  const tree = ui.render();
+  const nodes = descendants(tree);
+  const ids = new Set(nodes.map(node => node.props.id).filter(Boolean));
+  for (const node of nodes) {
+    const described = node.props['aria-describedby'];
+    if (!described) continue;
+    for (const reference of String(described).split(' ')) assert.ok(ids.has(reference), 'dangling ' + reference);
+  }
+  for (const label of nodes.filter(node => node.type === 'label')) {
+    assert.equal(label.children.some(child => child && typeof child === 'object' && child.type === 'p'), false, 'labels must not contain block children');
+  }
+  assert.equal(control(tree, 'enhancedThinking').props['aria-describedby'].endsWith('-enhancedThinking-hint'), true);
+  assert.equal(control(tree, 'maxFiles').props['aria-describedby'].endsWith('-maxFiles-error'), true);
+  ui.dispose();
+});
+
+test('an invalid number keeps its message and aria-invalid until the field changes', () => {
+  const f = fixture();
+  const ui = pluginFixture(f.form);
+  const input = {
+    value: '999999',
+    checkValidity: () => true,
+    setCustomValidity(message) { this.message = message; },
+    setAttribute(name, value) { this[name] = value; },
+    removeAttribute(name) { delete this[name]; },
+  };
+  control(ui.render(), 'maxFiles').props.onBlur({ currentTarget: input });
+  assert.ok(input.message.includes('20'));
+  assert.equal(input['aria-invalid'], 'true');
+  assert.equal(input.value, '999999');
+  control(ui.render(), 'maxFiles').props.onInput({ currentTarget: input });
+  assert.equal(input.message, '');
+  assert.equal(input['aria-invalid'], undefined);
+  ui.dispose();
 });

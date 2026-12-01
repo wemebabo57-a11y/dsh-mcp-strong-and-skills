@@ -76,3 +76,21 @@ test('open can reopen after an explicit close while other actions stay locked', 
     setClosedRootForTest('reopen-root', false);
   }
 });
+
+test('interactive actions refuse to guess a target or click outside the viewport', async () => {
+  // A forgotten selector/text used to match the first candidate element and
+  // report a successful click on an arbitrary control.
+  for (const action of ['click', 'hover', 'drag']) {
+    await assert.rejects(() => runBrowseTool({ action }, { root: 'guard-root' }), error => error.code === 'INVALID_ARGUMENTS' && /selector 或 text/.test(error.message));
+    await assert.rejects(() => runBrowseTool({ action, text: '   ' }, { root: 'guard-root' }), error => error.code === 'INVALID_ARGUMENTS');
+  }
+  await assert.rejects(() => runBrowseTool({ action: 'drag', selector: '#a' }, { root: 'guard-root' }), /toX 和 toY/);
+  await assert.rejects(() => runBrowseTool({ action: 'drag', selector: '#a', toX: 5000, toY: 10 }, { root: 'guard-root' }), error => error.code === 'INVALID_ARGUMENTS' && /超出当前视口/.test(error.message));
+});
+
+test('open reports an unparseable http(s) url as INVALID_ARGUMENTS', async () => {
+  for (const url of ['http://', 'https://%zz']) {
+    await assert.rejects(() => runBrowseTool({ action: 'open', url }, { root: 'url-root' }), error => error.code === 'INVALID_ARGUMENTS' && /无法解析/.test(error.message));
+  }
+});
+

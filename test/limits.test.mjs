@@ -78,8 +78,12 @@ test('workspace reads and searches clip long lines and cap requested limits', as
   assert.match(search.matches[0].text, /NEEDLE/);
   assert.equal(search.truncated, true);
   const checks = await workspace.run({ action: 'checks' });
-  assert.equal(Object.keys(checks.packages[0].scripts).length, 40);
+  assert.equal(Object.keys(checks.packages[0].scripts).length, 60);
+  assert.equal(checks.truncated, false);
   assert.equal(checks.packages[0].scripts['task-00'].length, 301);
+  const cappedChecks = await workspace.run({ action: 'checks', limit: 5 });
+  assert.equal(Object.keys(cappedChecks.packages[0].scripts).length, 5);
+  assert.equal(cappedChecks.truncated, true);
 });
 
 test('code scans use fixed file, line and item budgets and reject oversized limits', async (t) => {

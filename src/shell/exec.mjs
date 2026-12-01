@@ -126,8 +126,12 @@ export function createScope(options) {
       noglob: false,
       noexec: false,
       allexport: false,
+      noclobber: false,
       expandAliases: false,
     },
+    // Descriptors opened by `exec N>file`. Kept on the scope (not on a single
+    // command) so later commands in the same script can still write to them.
+    fds: new Map(),
     lastStatus: 0,
     lastBgPid: 0,
     pid: 4242,
@@ -273,18 +277,61 @@ class Sink {
   text() { return this.chunks.join(''); }
 }
 
+// A redirected file must not grow in memory: long-running producers (for
+// example `yes > f`) used to buffer everything and then die inside join(),
+// which lost the whole file. Chunks are flushed to disk as they arrive, and a
+// hard byte cap keeps a runaway producer from filling the workspace.
+const FILE_SINK_LIMIT = 64 * 1024 * 1024;
+const FILE_SINK_FLUSH = 64 * 1024;
+
 class FileSink {
-  constructor(fs, file, append, cwd) {
+  constructor(fs, file, append, cwd, limit = FILE_SINK_LIMIT) {
     this.fs = fs;
     this.file = file;
     this.append = append;
     this.cwd = cwd || '/';
+    this.limit = limit;
     this.chunks = [];
+    this.buffered = 0;
+    this.written = 0;
+    this.opened = false;
+    this.truncated = false;
+    this.error = null;
   }
-  write(text) { this.chunks.push(String(text)); }
-  close() {
+  drain() {
+    if (!this.chunks.length) return;
     const data = this.chunks.join('');
-    this.fs.writeText(this.file, this.cwd, data, { append: this.append });
+    this.chunks = [];
+    this.buffered = 0;
+    if (this.error) return;
+    try {
+      this.fs.writeText(this.file, this.cwd, data, { append: this.append || this.opened });
+      this.opened = true;
+    } catch (error) {
+      this.error = error;
+    }
+  }
+  write(text) {
+    let value = String(text);
+    if (this.written >= this.limit) { this.truncated = true; return; }
+    const room = this.limit - this.written;
+    if (value.length > room) { value = value.slice(0, room); this.truncated = true; }
+    this.written += value.length;
+    this.chunks.push(value);
+    this.buffered += value.length;
+    if (this.buffered >= FILE_SINK_FLUSH) this.drain();
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.drain();
+    if (!this.opened && !this.error) {
+      // Bash creates (and, for '>', truncates) the target even when the command
+      // printed nothing at all.
+      try { this.fs.writeText(this.file, this.cwd, '', { append: this.append }); this.opened = true; }
+      catch (error) { this.error = error; }
+    }
+    if (this.error) throw this.error;
   }
 }
 
@@ -552,9 +599,15 @@ export function createShell(options) {
 
 async function applyRedirections(redirs, scope, io) {
   const channels = { 0: { kind: 'text', text: io.stdinText, source: io.input }, 1: io.outSink, 2: io.errSink };
+  // File descriptors opened by `exec N>file` live in the scope, so a later
+  // `echo hi >&N` still finds them.
+  for (const [fd, sink] of scope.fds || []) channels[fd] = sink;
   const originalOut = io.outSink;
   const originalErr = io.errSink;
   const closers = [];
+  const fdTable = new Map();
+  const closedFds = new Set();
+  let failed = false;
   for (const redir of redirs || []) {
     const op = redir.op;
     const fd = redir.fd === null || redir.fd === undefined ? null : Number(redir.fd);
@@ -573,7 +626,10 @@ async function applyRedirections(redirs, scope, io) {
     if (op === '>&' || op === '<&') {
       const target = String(await expand.expandSingle(redir.target, scope)).trim();
       const source = fd === null ? 1 : fd;
-      if (target === '-' ) { continue; }
+      if (target === '-') {
+        if (channels[source] && channels[source].close && scope.fds && scope.fds.has(source)) closedFds.add(source);
+        continue;
+      }
       const want = Number(target);
       if (Number.isFinite(want)) {
         channels[source] = channels[want] || channels[source];
@@ -586,6 +642,7 @@ async function applyRedirections(redirs, scope, io) {
       channels[source] = sink;
       if (source === 1) io.outSink = sink;
       if (source === 2) io.errSink = sink;
+      fdTable.set(source, sink);
       closers.push(sink);
       continue;
     }
@@ -606,12 +663,18 @@ async function applyRedirections(redirs, scope, io) {
       channels[0] = { kind: 'text', text, source: { text, pos: 0 } };
       continue;
     }
-    if (op === '>') {
-      const sink = new FileSink(scope.fs, file, false, scope.cwd);
+    if (op === '>' || op === '>|') {
       const target = fd === null ? 1 : fd;
+      if (op === '>' && scope.opts && scope.opts.noclobber && scope.fs.exists(file, scope.cwd)) {
+        io.error(file + ': cannot overwrite existing file\n');
+        failed = true;
+        break;
+      }
+      const sink = new FileSink(scope.fs, file, false, scope.cwd);
       channels[target] = sink;
       if (target === 1) io.outSink = sink;
       if (target === 2) io.errSink = sink;
+      fdTable.set(target, sink);
       closers.push(sink);
       continue;
     }
@@ -621,6 +684,7 @@ async function applyRedirections(redirs, scope, io) {
       channels[target] = sink;
       if (target === 1) io.outSink = sink;
       if (target === 2) io.errSink = sink;
+      fdTable.set(target, sink);
       closers.push(sink);
       continue;
     }
@@ -635,13 +699,20 @@ async function applyRedirections(redirs, scope, io) {
     channels,
     io,
     closers,
+    fdTable,
+    closedFds,
+    failed,
     close() {
       io.outSink = originalOut;
       io.errSink = originalErr;
       let first = null;
+      let truncated = null;
       for (const closer of closers) {
         try { closer.close(); } catch (error) { if (!first) first = error; }
+        // A capped file must not look complete: tell the caller the tail is gone.
+        if (!truncated && closer.truncated && closer.file) truncated = { file: closer.file, limit: closer.limit };
       }
+      if (truncated) io.error(truncated.file + ': 输出超过 ' + Math.round(truncated.limit / (1024 * 1024)) + ' MiB 上限，文件已截断\n');
       if (first) throw first;
     },
   };
@@ -737,6 +808,10 @@ async function execWithRedirs(node, scope, io) {
   const copy = createIo(scope, io.outSink, io.errSink, io.stdinText, io.input);
   copy.check = () => io.check();
   const applied = await applyRedirections(node.redirs, scope, copy);
+  if (applied.failed) {
+    applied.close();
+    return 1;
+  }
   const channel = applied.channels[0];
   if (channel && channel.kind === 'text') {
     copy.stdinText = channel.text;
@@ -1231,13 +1306,26 @@ async function execSimple(node, scope, io) {
   };
 
   const redirection = await applyRedirections(node.redirs, scope, io);
-  const redirectOnlyExec = argv.length === 1 && argv[0] === 'exec' && redirection.closers.length > 0;
+  if (redirection.failed) {
+    redirection.close();
+    return 1;
+  }
+  const redirectOnlyExec = argv.length === 1 && argv[0] === 'exec'
+    && (redirection.closers.length > 0 || redirection.closedFds.size > 0);
   let persistentExec = false;
   if (redirectOnlyExec) {
     persistentExec = true;
-    const previous = scope.persistentSinks || [];
-    for (const sink of previous) { try { sink.close(); } catch { /* already flushed */ } }
-    scope.persistentSinks = [...new Set(redirection.closers)];
+    for (const fd of redirection.closedFds || []) {
+      const sink = scope.fds.get(fd);
+      scope.fds.delete(fd);
+      if (sink) { try { sink.close(); } catch { /* already flushed */ } }
+    }
+    for (const [fd, sink] of redirection.fdTable || []) {
+      const previous = scope.fds.get(fd);
+      if (previous && previous !== sink) { try { previous.close(); } catch { /* already flushed */ } }
+      scope.fds.set(fd, sink);
+    }
+    scope.persistentSinks = [...new Set(scope.fds.values())];
   }
   const stdinChannel = redirection.channels[0];
   const commandIo = createIo(

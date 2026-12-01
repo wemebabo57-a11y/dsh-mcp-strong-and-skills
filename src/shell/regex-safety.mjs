@@ -56,9 +56,51 @@ function branchesOverlap(branches) {
   return false;
 }
 
+// `a*a*a*b` is the other classic blow-up: several repeaters over the SAME
+// atom in a row multiply the backtracking states, and the group-shape scan
+// above does not see it because no group is involved. Walking the atom
+// stream catches it while leaving `a*b*a*` (different atoms) alone.
+function repeatedAtomRisk(source) {
+  let i = 0;
+  let lastQuantified = null;
+  const boundary = () => { lastQuantified = null; };
+  while (i < source.length) {
+    const ch = source[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (ch === '(' || ch === ')' || ch === '|' || ch === '^' || ch === '$') { boundary(); i++; continue; }
+    const quant = quantifierAt(source, i);
+    if (quant) { i = quant.end; continue; }
+    let atom;
+    let next;
+    if (ch === '\\') { atom = source.slice(i, i + 2); next = i + 2; }
+    else if (ch === '[') {
+      let j = i + 1;
+      if (source[j] === '^') j++;
+      if (source[j] === ']') j++;
+      while (j < source.length && source[j] !== ']') { if (source[j] === '\\') j++; j++; }
+      next = Math.min(j + 1, source.length);
+      atom = source.slice(i, next);
+    } else if (ch === '.') { atom = '.'; next = i + 1; }
+    else { atom = ch; next = i + 1; }
+    let j = next;
+    while (j < source.length && /\s/.test(source[j])) j++;
+    const repeat = quantifierAt(source, j);
+    if (repeat) {
+      if (atom === lastQuantified) return true;
+      lastQuantified = atom;
+      i = repeat.end;
+      continue;
+    }
+    i = next;
+    lastQuantified = null;
+  }
+  return false;
+}
+
 export function isRiskyRegex(source) {
   const text = String(source || '');
   if (text.length > MAX_REGEX_LENGTH) return true;
+  if (repeatedAtomRisk(text)) return true;
   const stack = [];
   let inClass = false;
   let classStart = 0;

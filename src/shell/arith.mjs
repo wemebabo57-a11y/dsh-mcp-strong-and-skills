@@ -1,5 +1,43 @@
 // Bash-compatible arithmetic evaluation for $(( )) and (( )).
-// 64-bit signed semantics approximated with JS numbers, truncated toward zero.
+// Values are JS numbers, but every operator wraps at 64-bit signed like bash:
+// $(( 1 << 40 )) must be 1099511627776, not the low 32 bits of a JS bitwise op.
+
+const SIGN64 = 1n << 63n;
+const WIDTH64 = 1n << 64n;
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
+// Wrap to signed 64-bit and hand back a plain number while it is exact. Large
+// results stay BigInt so that $(( (1<<62) + 1 )) prints every digit instead of
+// the 17-digit float approximation.
+function wrap64(big) {
+  const bits = ((big % WIDTH64) + WIDTH64) % WIDTH64;
+  return bits >= SIGN64 ? bits - WIDTH64 : bits;
+}
+
+function normalize(big) {
+  const signed = wrap64(big);
+  return signed >= -MAX_SAFE && signed <= MAX_SAFE ? Number(signed) : signed;
+}
+
+function toBig(value) {
+  if (typeof value === 'bigint') return value;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0n;
+  return BigInt(Math.trunc(number));
+}
+
+function powBig(base, exponent) {
+  if (exponent < 0n) throw new Error('exponent less than 0');
+  let result = 1n;
+  let factor = wrap64(base);
+  let power = exponent;
+  while (power > 0n) {
+    if (power & 1n) result = wrap64(result * factor);
+    factor = wrap64(factor * factor);
+    power >>= 1n;
+  }
+  return result;
+}
 
 const OPS = [
   '<<=', '>>=', '**=', '&&', '||', '==', '!=', '<=', '>=', '<<', '>>',
@@ -38,17 +76,30 @@ function lex(src) {
   return tokens;
 }
 
+function fromLiteral(big) {
+  return big >= -MAX_SAFE && big <= MAX_SAFE ? Number(big) : big;
+}
+
+// Literals above Number.MAX_SAFE_INTEGER keep full precision as BigInt, so
+// $(( 9223372036854775807 )) prints exactly what bash prints.
 function parseNumber(text) {
-  if (text.includes('#')) {
-    const at = text.indexOf('#');
-    const radix = Number(text.slice(0, at));
-    const digits = text.slice(at + 1);
-    const value = Number.parseInt(digits, radix);
-    return Number.isFinite(value) ? value : 0;
+  try {
+    if (text.includes('#')) {
+      const at = text.indexOf('#');
+      const radix = Number(text.slice(0, at));
+      const digits = text.slice(at + 1);
+      if (!Number.isInteger(radix) || radix < 2 || radix > 36) return 0;
+      const parsed = Number.parseInt(digits, radix);
+      return Number.isFinite(parsed) ? fromLiteral(BigInt(parsed)) : 0;
+    }
+    if (/^0[xX]/.test(text)) return fromLiteral(BigInt(text));
+    if (/^0[oO]/.test(text)) return fromLiteral(BigInt(text));
+    if (/^0[0-7]+$/.test(text)) return fromLiteral(BigInt('0o' + text.slice(1)));
+    if (/^0[0-9]+$/.test(text)) return fromLiteral(BigInt(text));
+    return fromLiteral(BigInt(text));
+  } catch {
+    return 0;
   }
-  if (/^0[xX]/.test(text)) return Number.parseInt(text.slice(2), 16);
-  if (/^0[0-7]+$/.test(text)) return Number.parseInt(text.slice(1), 8);
-  return Number.parseInt(text, 10) || 0;
 }
 
 const BINARY = {
@@ -85,7 +136,7 @@ export function evalArith(src, scope, depth = 0) {
   function getVariable(name) {
     const raw = scope.getVar(name);
     if (raw === undefined) return 0;
-    if (/^\s*[+-]?(\d+|0[xX][0-9a-fA-F]+)$/.test(String(raw))) return Number(String(raw).trim());
+    if (/^\s*[+-]?(\d+|0[xX][0-9a-fA-F]+)$/.test(String(raw))) return parseNumber(String(raw).trim());
     if (String(raw).trim() === '') return 0;
     return Number(evalArith(String(raw), scope, depth + 1)) || 0;
   }
@@ -95,17 +146,17 @@ export function evalArith(src, scope, depth = 0) {
     if (!token) throw new Error('arithmetic syntax error: unexpected end of expression');
     if (token.t === 'num') return parseNumber(token.v);
     if (token.t === 'name') {
-      if (peek() && peek().v === '++') { next(); const old = getVariable(token.v); scope.setVar(token.v, String(old + 1)); return old; }
-      if (peek() && peek().v === '--') { next(); const old = getVariable(token.v); scope.setVar(token.v, String(old - 1)); return old; }
+      if (peek() && peek().v === '++') { next(); const old = getVariable(token.v); scope.setVar(token.v, String(apply('+', old, 1))); return old; }
+      if (peek() && peek().v === '--') { next(); const old = getVariable(token.v); scope.setVar(token.v, String(apply('-', old, 1))); return old; }
       return getVariable(token.v);
     }
     if (token.v === '(') { const value = expression(1); expect(')'); return value; }
-    if (token.v === '!') return valueOf(prefix()) ? 0 : 1;
-    if (token.v === '~') return ~toInt(valueOf(prefix()));
-    if (token.v === '-') return -valueOf(prefix());
+    if (token.v === '!') return toBig(valueOf(prefix())) === 0n ? 1 : 0;
+    if (token.v === '~') return normalize(~toBig(valueOf(prefix())));
+    if (token.v === '-') return normalize(-toBig(valueOf(prefix())));
     if (token.v === '+') return valueOf(prefix());
-    if (token.v === '++') { const name = next(); if (!name || name.t !== 'name') throw new Error('arithmetic syntax error: ++ needs a variable'); const value = getVariable(name.v) + 1; scope.setVar(name.v, String(value)); return value; }
-    if (token.v === '--') { const name = next(); if (!name || name.t !== 'name') throw new Error('arithmetic syntax error: -- needs a variable'); const value = getVariable(name.v) - 1; scope.setVar(name.v, String(value)); return value; }
+    if (token.v === '++') { const name = next(); if (!name || name.t !== 'name') throw new Error('arithmetic syntax error: ++ needs a variable'); const value = apply('+', getVariable(name.v), 1); scope.setVar(name.v, String(value)); return value; }
+    if (token.v === '--') { const name = next(); if (!name || name.t !== 'name') throw new Error('arithmetic syntax error: -- needs a variable'); const value = apply('-', getVariable(name.v), 1); scope.setVar(name.v, String(value)); return value; }
     throw new Error('arithmetic syntax error near ' + token.v);
   }
 
@@ -113,27 +164,29 @@ export function evalArith(src, scope, depth = 0) {
   function toInt(value) { const number = Number(valueOf(value)); return Number.isFinite(number) ? Math.trunc(number) : 0; }
 
   function apply(op, left, right) {
+    const a = toBig(valueOf(left));
+    const b = toBig(valueOf(right));
     switch (op) {
-      case '+': return left + right;
-      case '-': return left - right;
-      case '*': return left * right;
-      case '/': if (right === 0) throw new Error('division by 0'); return toInt(left / right);
-      case '%': if (right === 0) throw new Error('division by 0'); return left % right;
-      case '**': return Math.pow(left, right);
-      case '<<': return toInt(left) << (toInt(right) & 63);
-      case '>>': return toInt(left) >> (toInt(right) & 63);
-      case '&': return toInt(left) & toInt(right);
-      case '|': return toInt(left) | toInt(right);
-      case '^': return toInt(left) ^ toInt(right);
-      case '==': return left === right ? 1 : 0;
-      case '!=': return left !== right ? 1 : 0;
-      case '<': return left < right ? 1 : 0;
-      case '>': return left > right ? 1 : 0;
-      case '<=': return left <= right ? 1 : 0;
-      case '>=': return left >= right ? 1 : 0;
-      case '&&': return left && right ? 1 : 0;
-      case '||': return left || right ? 1 : 0;
-      case ',': return right;
+      case '+': return normalize(a + b);
+      case '-': return normalize(a - b);
+      case '*': return normalize(a * b);
+      case '/': if (b === 0n) throw new Error('division by 0'); return normalize(a / b);
+      case '%': if (b === 0n) throw new Error('division by 0'); return normalize(a % b);
+      case '**': return normalize(powBig(a, b));
+      case '<<': return normalize(a << (b & 63n));
+      case '>>': return normalize(a >> (b & 63n));
+      case '&': return normalize(a & b);
+      case '|': return normalize(a | b);
+      case '^': return normalize(a ^ b);
+      case '==': return a === b ? 1 : 0;
+      case '!=': return a !== b ? 1 : 0;
+      case '<': return a < b ? 1 : 0;
+      case '>': return a > b ? 1 : 0;
+      case '<=': return a <= b ? 1 : 0;
+      case '>=': return a >= b ? 1 : 0;
+      case '&&': return a !== 0n && b !== 0n ? 1 : 0;
+      case '||': return a !== 0n || b !== 0n ? 1 : 0;
+      case ',': return normalize(b);
       default: throw new Error('arithmetic syntax error: ' + op);
     }
   }

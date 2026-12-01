@@ -1,5 +1,24 @@
 # 更新记录
 
+## 0.4.5-preview.1 — 2026-12-01（安全边界、技能库与工具面）
+
+包版本：`0.4.5-preview.1`。默认入口从 6 个增至 8 个（新增 `strong_task`、`strong_git`），按需技能从 11 个增至 14 个；配置字段与预算门禁不变，升级不需要迁移 profile。
+
+- **工作区安全（P0）**：拒绝路径段内的冒号。Windows 会把 `note.pem::$DATA` 解析为 `note.pem` 的默认数据流，此前可绕过 `.pem`/`id_rsa` 的密钥排除规则并读出私钥；现在统一抛 `INVALID_PATH`（`Colons are not allowed in workspace paths`）。
+- **浏览器 SSRF（P0/P1）**：`strong_browse` 的地址校验从「只护初始 target 的 Fetch 钩子」改为「本地策略代理 + `Target.setAutoAttach`」。新窗口、子页面与 `ws://`/`wss://` 连接都会先经 `assertPublicUrl` 并用已解析地址固定连接；默认拒绝 loopback、私网与云元数据地址，`webAllowPrivate` 仍可放行。实测：私网页面弹窗与 WebSocket 均无连接；放行模式下二者正常。
+- **浏览器交互（P1）**：`click`/`hover`/`drag` 缺少 `selector` 与 `text` 时抛 `INVALID_ARGUMENTS`，不再静默点中标签最短的任意控件；`drag` 的目标坐标补视口校验；`open` 的 URL 解析失败收敛为中文 `INVALID_ARGUMENTS`，不再抛裸 `TypeError`。
+- **Shell 输出（P1）**：重定向写入文件不再无上限堆内存。`FileSink` 以 64 MiB 为上限、每 64 KiB 落盘；超限时保留已有内容并在 stderr 说明「文件已截断」（此前 `yes > f` 在 1.5 秒内涨到 1.2 GB，`join` 抛 `Invalid string length` 后目标文件整个丢失）。
+- **Shell 语义（P1）**：算术移位改用 BigInt 实现 64 位回绕（`$((1<<40))` 从 256 改为 1099511627776）；`exec 3>f` 打开的文件描述符提升到 scope 级，后续 `>&3` 可继续使用；`set -C`（noclobber）真正生效，覆盖已存在文件返回 1 并输出 `cannot overwrite existing file`，`>|` 仍强制覆盖；`pushd`/`popd` 同步外部命令的宿主工作目录；空参数的 `printf %d` 与 `test` 不再假装成功。
+- **Shell 正则安全（P1）**：`isRiskyRegex` 增加「同一原子连续多段量词」检测，`a*a*a*a*b` 这类无分组回溯被拒绝；`(a|b)+`、`a*b*a*` 等安全形态保持放行。
+- **联网别名（P1）**：缓存命中的搜索会刷新自己的别名行，`open r1` 不再静默打开另一次搜索的页面；未命中任何缓存行的 id 返回 `WEB_UNKNOWN_ALIAS`，不再误报「搜索结果已过期」。
+- **工作区读取（P1）**：二进制或超限文件在 `read` 中返回 `skipped` 与 `truncated`，`strong_code` 不再把空内容当作有效源码；`checks` 支持 `limit` 并如实标记截断（此前固定只取 40 条且不提示）。
+- **桌面（P1）**：PowerShell 侧改用 `ConvertTo-Json -InputObject @($result)` 序列化，单窗口不再塌成对象、空窗口不再变成空串；stderr 解码同时裁掉头部残字节，16 KiB 截断落在汉字中间时不再整段乱码。
+- **设置页（P1）**：`knowledgeConfig` 解析失败时降级渲染并给出损坏提示，不再让整个设置区白屏；重置不再清空知识库与项目卡片，并一并清除旧 `bashTool`；同字段写入串行化并在保存前重读，避免连点丢更新；保存期间不再禁用全部控件（改用 `aria-busy`），提示文字移出 `<label>`，`aria-describedby` 只引存在的节点。
+- **技能库**：新增 `git-workflow`（拆分可审查提交、保护共享历史、版本号/CHANGELOG/tag 一起发布）、`api-design`（先定契约与错误语义、向后兼容演进）、`data-migration`（expand-and-contract、可重入回填与双读校验）；重写 `refactor`（一次一种变换、机械改动与行为改动分开）与 `shell-safety`（最小权限、参数与路径分离、有界输出）。技能正文仍为 100–1800 字符，单次加载上限不变。
+- **工具面**：新增 `strong_task`（set/list/clear，最多 50 条，按会话隔离，仅内存）与只读 `strong_git`（status/diff/log/show/blame；不提供 add/commit/stash，写操作仍由宿主工具完成，且不受本插件沙箱背书）。任务清单必须显式传 `tasks`，漏传不会静默清空。
+- **提示词与预算**：常驻策略与工具描述按「触发条件 + 动作 + 反例」压缩；默认 8 个入口的启发式估算从 1,515 降到 **1,462 tokens**，Shell **1,764**、桌面 **2,019**、两者同开 **2,338**、精简工具集 **502**。新增工具靠压缩既有描述抵消，未放宽门禁。
+- **验证**：`node --test` 523 项全部通过（新增 ADS、SSRF 守卫、别名、任务隔离、只读 git、Shell 上限与语义回归）；`node scripts/check.mjs` 与 `node scripts/build-ui.mjs --check` 通过。浏览器的私网拦截与放行用真实 Edge 做端到端验证；未调用模型，未做真实键鼠验收。
+
 ## 0.4.4-1130 — 2026-11-29（补丁线：静默失败修复 + 输出正确性 + 桌面/浏览器健壮性）
 
 包版本：`0.4.4-1130`。工具面、配置字段与默认入口数不变，升级不需要迁移 profile；本版只修正确性与健壮性问题。

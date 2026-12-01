@@ -50,10 +50,10 @@ DeepSeek 的 API thinking 与 reasoning effort 由宿主模型设置控制。插
 
 上下文增量采用字符启发式估算，不是 tokenizer 或计费统计：
 
-- 默认均衡扩展约 **1,515 tokens**（6 个入口；0.4.4 补丁线为 style 检查补回 brandIntent/allowBrandColors 两个参数，增加约 48）；精简工具 + 关闭增强思考约 **573 tokens**（2 个入口）；开启 Shell 后约 **1,872 tokens**，精简 + Shell 约 **929 tokens**；开启桌面工具约 **2,072 tokens**，Shell 与桌面同时开启约 **2,429 tokens**。
-- Claude 模式约增加 **125 tokens**（总计约 **1,640**）。扩展模式三个子模式全开约 **1,808 tokens**；单独计划约 **1,603**、审查约 **1,626**、探索约 **1,609**。
-- `deepseek-v4.1-flash-1017` 均衡扩展配置约 **1,569 tokens**，`deepseek-v4-pro` 约 **1,568 tokens**。
-- 精简工具 + 关闭增强思考 + 扩展模式（计划）约 **661 tokens**；扩展模式不会取消普通输出、读取或技能上限。
+- 默认均衡扩展约 **1,462 tokens**（8 个入口；比 0.4.4-1130 的 1,515 更低，新增的 strong_task/strong_git 由压缩既有描述抵消）；精简工具 + 关闭增强思考约 **502 tokens**（2 个入口）；开启 Shell 后约 **1,764 tokens**，精简 + Shell 约 **820 tokens**；开启桌面工具约 **2,019 tokens**，Shell 与桌面同时开启约 **2,338 tokens**。
+- Claude 模式约增加 **125 tokens**（总计约 **1,587**）。扩展模式三个子模式全开约 **1,756 tokens**；单独计划、审查、探索各增加约 35–40 tokens。
+- `deepseek-v4.1-flash-1017` 均衡扩展配置约 **1,516 tokens**，`deepseek-v4-pro` 约 **1,515 tokens**。
+- 精简工具 + 关闭增强思考 + 扩展模式（计划）约 **591 tokens**；扩展模式不会取消普通输出、读取或技能上限。
 
 模式默认关闭，因此普通默认预算不受影响。`budgetReport` 会区分“请求开启”和“实际生效”，并报告当前真实的 `maxResultChars`、`maxFiles`、`maxFileBytes` 与 `maxSkillLoads`；不再存在 `"unlimited"` 结果。
 

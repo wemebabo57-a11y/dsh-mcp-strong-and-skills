@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseKnowledgeConfig, normalizeProjectRoot, githubSource, projectForRoot } from '../src/knowledge-config.mjs';
 import { Knowledge, projectKnowledgePolicy } from '../src/knowledge.mjs';
-import { StrongEngine, buildPolicy, budgetReport } from '../src/engine.mjs';
+import { StrongEngine, TOOLS, buildPolicy, budgetReport } from '../src/engine.mjs';
 import { resolveConfig } from '../src/config.mjs';
 import { installNativePolicy, POLICY_SECTION } from '../src/native-policy.mjs';
 
@@ -90,7 +90,7 @@ test('project cards are directory-specific, available in every fresh prompt, and
   settings.libraries[0].location = '/does-not-exist';
   assert.doesNotThrow(() => buildPolicy({ knowledgeConfig: JSON.stringify(settings) }, { root: paths.a }));
   assert.equal((await new StrongEngine(paths.a, config).call('strong_context', { action: 'project' })).project.name, 'A');
-  assert.equal(budgetReport(config, { root: paths.a }).residentTools, 6);
+  assert.equal(budgetReport(config, { root: paths.a }).residentTools, TOOLS.length);
 });
 
 test('knowledge results retain their own small budget under the normal output cap', async t => {

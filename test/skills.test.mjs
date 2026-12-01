@@ -12,7 +12,7 @@ test('catalog and unmatched queries expose metadata without loading skill bodies
   for (const args of [{}, { query: '' }, { query: '   ' }, { query: 'aardvark telescope porcelain' }]) {
     const result = await engine.call('strong_skill', args);
     assert.deepEqual(result.skills, SKILL_CATALOG);
-    assert.equal(result.skills.length, 11);
+    assert.equal(result.skills.length, SKILL_CATALOG.length);
     for (const skill of result.skills) {
       assert.deepEqual(Object.keys(skill).sort(), ['description', 'id']);
       assert.equal(Object.hasOwn(skill, 'content'), false);
@@ -47,6 +47,9 @@ const routingCases = [
   ['用浏览器打开网页截图并点击按钮', 'browser-automation'],
   ['执行 shell 命令注意超时和引号', 'shell-safety'],
   ['桌面窗口鼠标键盘操作软件', 'desktop-automation'],
+  ['git 提交前检查工作区并解决合并冲突', 'git-workflow'],
+  ['设计接口契约与错误码并保持向后兼容', 'api-design'],
+  ['迁移表结构并回填历史数据', 'data-migration'],
   ['IMPLEMENT a new API feature', 'code-delivery'],
   ['Debug a crash and fix the error', 'debug'],
   ['Refactor a module for migration', 'refactor'],
@@ -58,6 +61,9 @@ const routingCases = [
   ['Browser screenshot and click a webpage button', 'browser-automation'],
   ['Shell command timeout quoting sandbox', 'shell-safety'],
   ['Desktop mouse keyboard window application', 'desktop-automation'],
+  ['Git commit branch merge conflict and release tag', 'git-workflow'],
+  ['Design a REST API contract and error codes', 'api-design'],
+  ['Schema migration backfill with dual write rollback', 'data-migration'],
 ];
 
 test('Chinese and English task queries route to the most relevant skill', async t => {
@@ -128,7 +134,6 @@ test('cancelled skill calls never return a successful body', async () => {
 
 test('resident budget contains only the selected tool schemas and zero complete skill bodies', async () => {
   const budget = budgetReport();
-  assert.equal(budget.residentTools, 6);
   assert.equal(budget.residentTools, TOOLS.length);
   assert.equal(budget.residentSkillBodies, 0);
   const policy = buildPolicy();

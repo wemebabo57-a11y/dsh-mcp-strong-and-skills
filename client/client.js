@@ -92,6 +92,21 @@ const SETTINGS_FIELDS = Object.freeze([
   'knowledgeConfig',
 ]);
 
+/**
+ * 'Use inherited settings' clears scalar preferences only. Project cards and
+ * knowledge sources are user content rather than inherited defaults, and
+ * unsetting them destroys data that cannot be recreated, so they stay until
+ * the knowledge panel asks for them to be cleared explicitly.
+ */
+const RESET_FIELDS = Object.freeze(SETTINGS_FIELDS.filter(field => field !== 'knowledgeConfig'));
+
+/**
+ * Legacy 0.4.x profiles persist 'bashTool'. Unsetting only 'shellTool' would
+ * let the migration in resolveConfig revive the shell from that alias, so an
+ * inherited reset clears both.
+ */
+const RESET_ALIASES = Object.freeze(['bashTool']);
+
 const CHOICES = Object.freeze({
   thinkingLevel: ['balanced', 'deep'],
   clarification: ['auto', 'more', 'few'],
@@ -126,10 +141,18 @@ function displaySettings(value) {
   return Object.freeze(resolved);
 }
 
+/** A saved value that no longer parses must be visible in the surface status instead of thrown. */
+function knowledgeProblem(value) {
+  const raw = value && typeof value === 'object' ? value.knowledgeConfig : undefined;
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  try { parseKnowledgeConfig(raw); return ''; }
+  catch (cause) { return (cause && cause.message) || 'Invalid knowledge configuration'; }
+}
+
 function validateSetting(field, value) {
-  if (!SETTINGS_FIELDS.includes(field)) throw new TypeError(`Unknown setting: ${field}`);
+  if (!SETTINGS_FIELDS.includes(field)) throw new TypeError('Unknown setting: ' + field);
   if (['enhancedThinking', 'allowBrandColors', 'claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode', 'shellTool', 'webTool', 'webAllowPrivate', 'desktopTool'].includes(field)) {
-    if (typeof value !== 'boolean') throw new TypeError(`${field} must be boolean`);
+    if (typeof value !== 'boolean') throw new TypeError(field + ' must be boolean');
   } else if (field === 'knowledgeConfig') {
     parseKnowledgeConfig(value);
   } else if (field === 'brandIntent') {
@@ -141,12 +164,19 @@ function validateSetting(field, value) {
   } else if (field === 'browserPath') {
     if (typeof value !== 'string' || value.length > 1000 || /[\0\r\n]/.test(value)) throw new TypeError('Browser path must be a single-line string up to 1000 characters');
   } else if (Object.hasOwn(CHOICES, field)) {
-    if (!CHOICES[field].includes(value)) throw new TypeError(`Invalid ${field}`);
+    if (!CHOICES[field].includes(value)) throw new TypeError('Invalid ' + field);
   } else {
     const [min, max] = LIMITS[field];
-    if (!Number.isInteger(value) || value < min || value > max) throw new TypeError(`${field} must be an integer from ${min} to ${max}`);
+    if (!Number.isInteger(value) || value < min || value > max) throw new TypeError(field + ' must be an integer from ' + min + ' to ' + max);
   }
   return value;
+}
+
+/** A rejected value is a user mistake: report its reason instead of a transport failure. */
+function rejection(cause) {
+  const error = new Error((cause && cause.message) || String(cause));
+  error.name = 'StrongSettingError';
+  return error;
 }
 
 /**
@@ -156,6 +186,8 @@ function validateSetting(field, value) {
  */
 function createSettingsController(form) {
   const listeners = new Set();
+  /** One write chain per field: a second save waits for the first instead of racing it. */
+  const chains = new Map();
   let disposed = false;
   let pending = 0;
   let notice = '';
@@ -171,7 +203,7 @@ function createSettingsController(form) {
       writable: host.status === 'ready' && host.writable === true,
       saving: pending > 0,
       notice,
-      error,
+      error: error || knowledgeProblem(host.value),
     });
     for (const listener of [...listeners]) listener();
   }
@@ -179,7 +211,33 @@ function createSettingsController(form) {
   publish();
   const unsubscribe = form.subscribe(publish);
 
-  async function write(operation) {
+  function track(field, promise) {
+    const settled = promise.then(() => {}, () => {});
+    chains.set(field, settled);
+    settled.then(() => { if (chains.get(field) === settled) chains.delete(field); });
+  }
+
+  /**
+   * The first write starts immediately so the surface shows its pending state
+   * synchronously; later writes to the same field queue behind the previous one
+   * and only then read the Host value.
+   */
+  function enqueue(field, operation) {
+    const start = () => (disposed ? Promise.resolve(false) : operation());
+    if (!chains.has(field)) {
+      let result;
+      try { result = start(); }
+      catch (cause) { result = Promise.reject(cause); }
+      const promise = Promise.resolve(result);
+      track(field, promise);
+      return promise;
+    }
+    const promise = chains.get(field).then(start, start);
+    track(field, promise);
+    return promise;
+  }
+
+  async function runWrite(field, operation) {
     if (disposed) return false;
     const host = form.getSnapshot();
     if (host.status !== 'ready' || host.writable !== true) return false;
@@ -188,14 +246,14 @@ function createSettingsController(form) {
     error = '';
     publish();
     try {
-      const accepted = await operation();
+      const accepted = field === null ? await operation() : await enqueue(field, operation);
       if (!disposed) {
         if (accepted) notice = 'saved';
         else error = 'refused';
       }
       return accepted;
     } catch (cause) {
-      if (!disposed) error = 'failed';
+      if (!disposed) error = cause && cause.name === 'StrongSettingError' && cause.message ? cause.message : 'failed';
       return false;
     } finally {
       pending -= 1;
@@ -221,93 +279,408 @@ function createSettingsController(form) {
         publish();
         return false;
       }
-      return write(() => form.set(field, value));
+      return runWrite(field, () => form.set(field, value));
+    },
+    /**
+     * Read-modify-write for values that are documents rather than scalars.
+     * The updater runs inside the field's queue against the Host's current
+     * value, so two surfaces editing project cards cannot overwrite each other.
+     */
+    async update(field, updater) {
+      if (disposed) return false;
+      if (!SETTINGS_FIELDS.includes(field)) {
+        error = 'Unknown setting: ' + field;
+        notice = '';
+        publish();
+        return false;
+      }
+      if (typeof updater !== 'function') {
+        error = 'A merge function is required';
+        notice = '';
+        publish();
+        return false;
+      }
+      return runWrite(field, () => {
+        const current = form.getSnapshot().value?.[field];
+        let next;
+        try { next = updater(current); }
+        catch (cause) { throw rejection(cause); }
+        try { validateSetting(field, next); }
+        catch (cause) { throw rejection(cause); }
+        return form.set(field, next);
+      });
     },
     reset() {
-      return write(() => form.mutate(SETTINGS_FIELDS.map(field => ({ op: 'unset', path: [field] }))));
+      const operations = [
+        ...RESET_FIELDS.map(field => ({ op: 'unset', path: [field] })),
+        ...RESET_ALIASES.map(field => ({ op: 'unset', path: [field] })),
+      ];
+      return runWrite(null, async () => {
+        await Promise.all([...chains.values()]);
+        return form.mutate(operations);
+      });
+    },
+    /** Surfaces keep a little presentation state of their own; let them ask for a repaint. */
+    refresh() {
+      if (!disposed) publish();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       unsubscribe();
       listeners.clear();
+      chains.clear();
     },
   };
 }
 
 // client/knowledge-view.mjs
 
-const KNOWLEDGE_EN = {
-  knowledgeTitle: 'Projects & knowledge', knowledgeHint: 'Save a short project card and register reference sources. The current working directory selects the project automatically; shared libraries remain available. Source bodies are loaded only by a tool call.',
-  projectAdd: 'Add project', projectName: 'Project name', projectRoot: 'Absolute project root', projectNotes: 'Project card (stack, layout, conventions, checks; up to 1200 characters)', projectSave: 'Save project', projectDelete: 'Delete project and its private libraries',
-  libraryAdd: 'Import knowledge source', libraryName: 'Library name', libraryId: 'Unique library ID', libraryKind: 'Source type', libraryLocal: 'Local folder / text file', libraryGithub: 'Public GitHub repository', libraryLocation: 'Absolute local path or https://github.com/owner/repo', libraryRef: 'GitHub branch / commit (optional)', libraryScope: 'Available to', libraryGlobal: 'Shared with all projects', librarySave: 'Import / save source', libraryDelete: 'Remove source',
-  knowledgeLocalHint: 'Local sources reference the Host filesystem (not the browser device); files stay in place. GitHub sources connect on first use and have a 10-minute process cache. No install scripts run. Configure a project first to create a private library.',
-  knowledgeBudget: 'Project cards persist in this Harness profile and replace repeated onboarding scans. Knowledge defaults to a small catalog, then bounded literal search and line ranges. Keep cards current; verify code relevant to the task.',
-  knowledgeEmpty: 'No projects or sources configured.', knowledgeEdit: 'Edit',
-};
-const KNOWLEDGE_ZH = {
-  knowledgeTitle: '项目设定与知识库', knowledgeHint: '保存简短的项目卡片并导入资料来源。按当前工作目录自动匹配项目，公共库始终可用；正文只在模型调用检索工具时读取。',
-  projectAdd: '添加项目', projectName: '项目名称', projectRoot: '项目根目录（绝对路径）', projectNotes: '项目设定（技术栈、目录、约定、检查命令，最多 1200 字）', projectSave: '保存项目', projectDelete: '删除项目及其专属库',
-  libraryAdd: '导入知识来源', libraryName: '知识库名称', libraryId: '唯一知识库 ID', libraryKind: '来源类型', libraryLocal: '本地目录 / 文本文件', libraryGithub: '公开 GitHub 仓库', libraryLocation: '本地绝对路径或 https://github.com/owner/repo', libraryRef: 'GitHub 分支 / 提交（可选）', libraryScope: '适用范围', libraryGlobal: '公共库（所有项目）', librarySave: '导入 / 保存来源', libraryDelete: '移除来源',
-  knowledgeLocalHint: '本地路径属于 DSH 宿主所在电脑；文件保留在原处。GitHub 来源首次调用时连接，进程内缓存 10 分钟，不执行安装脚本。先创建项目，即可为它分配专属库。',
-  knowledgeBudget: '项目卡片保存在当前 Harness 配置，跨会话复用以减少重复入门扫描。知识库默认只列小目录，再按需检索、读取行片段。设定变更后请更新卡片，仍需核对任务相关源码。',
-  knowledgeEmpty: '尚未配置项目或知识来源。', knowledgeEdit: '编辑',
-};
+const KNOWLEDGE_EN = Object.freeze({
+  knowledgeTitle: 'Projects & knowledge',
+  knowledgeHint: 'Project cards and knowledge sources live in this profile and are shared by every session that uses these settings.',
+  knowledgeBudget: 'At most 50 projects and 80 sources, and the saved value must stay under 64 KiB.',
+  knowledgeEmpty: 'No projects or knowledge sources yet.',
+  knowledgeEdit: 'Edit',
+  projectAdd: 'Add project',
+  projectName: 'Name',
+  projectRoot: 'Local root',
+  projectNotes: 'Notes',
+  projectSave: 'Save project',
+  projectDelete: 'Delete project',
+  libraryAdd: 'Add knowledge source',
+  libraryName: 'Name',
+  libraryId: 'Id',
+  libraryKind: 'Kind',
+  libraryLocal: 'Local',
+  libraryGithub: 'GitHub',
+  libraryLocation: 'Location',
+  libraryRef: 'Ref',
+  libraryScope: 'Project',
+  libraryGlobal: 'All projects',
+  librarySave: 'Save source',
+  libraryDelete: 'Delete source',
+  knowledgeLocalHint: 'A private source belongs to one saved project root.',
+  knowledgeDamaged: 'The saved project and knowledge value cannot be read, so it is shown as raw text instead of editable cards.',
+  knowledgeDamagedRaw: 'Saved value (read-only)',
+  knowledgeRestore: 'Restore last valid value',
+  knowledgeRestoreMissing: 'No earlier valid value is available in this page session; clear the value instead.',
+  knowledgeClear: 'Clear projects and sources',
+  knowledgeConfirmClear: 'Confirm clear',
+  knowledgeCancel: 'Cancel',
+  knowledgeClearHint: 'This removes every project card and knowledge source from this profile and cannot be undone.',
+  knowledgeSaveFailed: 'Could not save this change; the saved value was kept.',
+});
+
+const KNOWLEDGE_ZH = Object.freeze({
+  knowledgeTitle: '项目与知识库',
+  knowledgeHint: '项目卡片与知识库源保存在本 profile 中，所有使用这套设置的会话共享。',
+  knowledgeBudget: '最多 50 个项目、80 个知识库源，保存值不得超过 64 KiB。',
+  knowledgeEmpty: '还没有项目或知识库源。',
+  knowledgeEdit: '编辑',
+  projectAdd: '添加项目',
+  projectName: '名称',
+  projectRoot: '本地根目录',
+  projectNotes: '备注',
+  projectSave: '保存项目',
+  projectDelete: '删除项目',
+  libraryAdd: '添加知识库',
+  libraryName: '名称',
+  libraryId: '标识',
+  libraryKind: '类型',
+  libraryLocal: '本地',
+  libraryGithub: 'GitHub',
+  libraryLocation: '位置',
+  libraryRef: '引用',
+  libraryScope: '所属项目',
+  libraryGlobal: '全部项目',
+  librarySave: '保存知识库',
+  libraryDelete: '删除知识库',
+  knowledgeLocalHint: '私有知识库必须归属于一个已保存的项目根目录。',
+  knowledgeDamaged: '保存的项目与知识库配置已无法解析，这里改为显示原始文本，不再提供可编辑卡片。',
+  knowledgeDamagedRaw: '保存的原始值（只读）',
+  knowledgeRestore: '恢复上次可用配置',
+  knowledgeRestoreMissing: '本次页面会话中还没有可用的历史配置，请改为清空该值。',
+  knowledgeClear: '清空项目与知识库',
+  knowledgeConfirmClear: '确认清空',
+  knowledgeCancel: '取消',
+  knowledgeClearHint: '这会删除本 profile 中的全部项目卡片与知识库源，且无法撤销。',
+  knowledgeSaveFailed: '这次修改没有保存成功，原值仍然保留。',
+});
+
+/*
+ * Presentation-only state for the knowledge panel: the last value this surface
+ * could parse, per-form save failures, and pending destructive confirmations.
+ * It lives outside React so a repaint can surface the outcome without adding
+ * hooks to this dependency-free renderer, and it records the text it was
+ * produced for so a successful write retires it.
+ */
+const knowledgeUi = new Map();
+
+/** Drop per-surface state (a disposed surface must not leak into the next one). */
+function resetKnowledgeUi() {
+  knowledgeUi.clear();
+}
+
+/** Error nodes carry their own id, so the control can point at them without a DOM query. */
+function errorNode(errorId) {
+  return typeof document === 'undefined' ? null : document.getElementById(errorId);
+}
+
+/**
+ * Native validity text is kept on the control until the user edits it: clearing
+ * it immediately makes the message impossible to re-read, and aria-invalid plus
+ * the inline node give it a visible, discoverable home.
+ */
+function showFieldError(control, errorId, message) {
+  if (!control) return;
+  if (typeof control.setCustomValidity === 'function') control.setCustomValidity(message);
+  if (typeof control.setAttribute === 'function') control.setAttribute('aria-invalid', 'true');
+  const node = errorNode(errorId);
+  if (node) { node.textContent = message; node.hidden = false; }
+}
+
+function clearFieldError(control, errorId) {
+  if (!control) return;
+  if (typeof control.setCustomValidity === 'function') control.setCustomValidity('');
+  if (typeof control.removeAttribute === 'function') control.removeAttribute('aria-invalid');
+  const node = errorNode(errorId);
+  if (node) { node.textContent = ''; node.hidden = true; }
+}
 
 function createKnowledgeEditor(h) {
-  return function KnowledgeEditor({ text = '', disabled, set, t, surfaceId }) {
-    const settings = parseKnowledgeConfig(text);
-    const save = next => set('knowledgeConfig', JSON.stringify(next));
-    const value = (form, name) => form.elements.namedItem(name).value.trim();
-    function input(prefix, name, label, initial = '', max = 1000, multiline = false, required = false) {
-      const id = `${surfaceId}-${prefix}-${name}`;
+  return function KnowledgeEditor(props) {
+    const text = typeof props.text === 'string' ? props.text : '';
+    const disabled = props.disabled === true;
+    const busy = props.busy === true;
+    const surfaceId = props.surfaceId;
+    const t = key => props.t(key);
+    const notify = () => { if (typeof props.refresh === 'function') props.refresh(); };
+    const stateKey = suffix => surfaceId + '|' + suffix;
+    const errorId = name => surfaceId + '-knowledge-' + name + '-error';
+
+    // A hand-edited or older profile must not take the whole settings page down.
+    let settings = { projects: [], libraries: [] };
+    let damaged = '';
+    try { settings = parseKnowledgeConfig(text); }
+    catch (cause) { damaged = (cause && cause.message) || String(cause); }
+
+    const restoreKey = stateKey('restore');
+    if (!damaged) knowledgeUi.set(restoreKey, text);
+    const recoverable = damaged ? knowledgeUi.get(restoreKey) : '';
+
+    const failure = suffix => {
+      const entry = knowledgeUi.get(stateKey('error:' + suffix));
+      return entry && entry.text === text ? entry.message : '';
+    };
+    const confirming = suffix => knowledgeUi.get(stateKey('confirm:' + suffix)) === true;
+    const askConfirm = (suffix, on) => {
+      const key = stateKey('confirm:' + suffix);
+      if (on) knowledgeUi.set(key, true);
+      else knowledgeUi.delete(key);
+      notify();
+    };
+
+    const value = (form, name) => {
+      const control = form && form.elements ? form.elements.namedItem(name) : null;
+      return String(control && control.value !== undefined ? control.value : '').trim();
+    };
+    const controlOf = (form, name) => (form && form.elements ? form.elements.namedItem(name) : null);
+
+    const parsed = raw => {
+      try { return parseKnowledgeConfig(raw === undefined || raw === null ? '' : raw); }
+      catch { return { projects: [], libraries: [] }; }
+    };
+
+    /*
+     * Every write re-reads the Host value inside the controller's per-field
+     * queue and merges into it, so two saves started from the same rendered
+     * snapshot cannot drop each other's project cards.
+     */
+    const commit = async (suffix, change) => {
+      let reason = '';
+      const accepted = await props.update('knowledgeConfig', current => {
+        let next;
+        try { next = parseKnowledgeConfig(JSON.stringify(change(parsed(current)))); }
+        catch (cause) { reason = (cause && cause.message) || String(cause); throw cause; }
+        return JSON.stringify(next);
+      });
+      const key = stateKey('error:' + suffix);
+      if (accepted) knowledgeUi.delete(key);
+      else knowledgeUi.set(key, { text, message: reason || t('knowledgeSaveFailed') });
+      notify();
+      return accepted;
+    };
+
+    const clearAll = suffix => commit(suffix, () => ({ projects: [], libraries: [] }));
+    const restoreValue = () => {
+      let restored;
+      try { restored = parseKnowledgeConfig(recoverable || ''); }
+      catch { return Promise.resolve(false); }
+      return commit('restore', () => restored);
+    };
+
+    function field(prefix, name, label, initial, max, multiline, required) {
+      const fieldId = surfaceId + '-' + prefix + '-' + name;
+      const id = errorId(prefix + '-' + name);
+      const shared = {
+        id: fieldId, name, defaultValue: initial || '', maxLength: max,
+        disabled, required: required === true, 'aria-describedby': id,
+        onInput: event => { clearFieldError(event.currentTarget, id); },
+      };
       return h('div', { className: 'strong-knowledge__field', key: name },
-        h('label', { htmlFor: id }, t(label)),
-        h(multiline ? 'textarea' : 'input', { id, name, type: multiline ? undefined : 'text', defaultValue: initial, maxLength: max, rows: multiline ? 4 : undefined, disabled, required }));
+        h('label', { htmlFor: fieldId }, t(label)),
+        multiline ? h('textarea', { ...shared, rows: 4 }) : h('input', { ...shared, type: 'text' }),
+        h('p', { className: 'strong-settings__field-error', id, role: 'alert', hidden: true }, ''));
     }
+
+    function selectField(prefix, name, label, options, current) {
+      const fieldId = surfaceId + '-' + prefix + '-' + name;
+      return h('div', { className: 'strong-knowledge__field', key: name },
+        h('label', { htmlFor: fieldId }, t(label)),
+        h('select', { id: fieldId, name, defaultValue: current || '', disabled, onInput: event => { clearFieldError(event.currentTarget, ''); } },
+          ...options.map(([option, text]) => h('option', { key: option, value: option }, text))));
+    }
+
+    function confirmBlock(suffix) {
+      if (!confirming(suffix)) {
+        return h('button', { type: 'button', disabled, onClick: () => askConfirm(suffix, true) }, t('knowledgeClear'));
+      }
+      return h('div', { className: 'strong-knowledge__confirm' },
+        h('span', { className: 'strong-settings__hint' }, t('knowledgeClearHint')),
+        h('button', { type: 'button', disabled, onClick: () => { askConfirm(suffix, false); void clearAll(suffix); } }, t('knowledgeConfirmClear')),
+        h('button', { type: 'button', disabled, onClick: () => askConfirm(suffix, false) }, t('knowledgeCancel')));
+    }
+
+    function scopeOptions() {
+      return [['global', t('libraryGlobal')], ...settings.projects.map(project => [project.root, project.name || project.root])];
+    }
+
     function projectForm(project, index) {
-      const prefix = `project-${index ?? 'new'}`;
-      return h('form', { key: prefix + text, onSubmit: event => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        let root; try { root = normalizeProjectRoot(value(form, 'root')); } catch (error) { const control = form.elements.namedItem('root'); control.setCustomValidity(error.message); control.reportValidity(); control.setCustomValidity(''); return; }
-        const next = { root, name: value(form, 'name'), notes: value(form, 'notes') };
-        const projects = index === undefined ? [...settings.projects, next] : settings.projects.map((item, at) => at === index ? next : item);
-        const libraries = settings.libraries.map(item => project && item.scope === project.root ? { ...item, scope: root } : item);
-        void save({ projects, libraries });
-      } },
-      input(prefix, 'name', 'projectName', project?.name, 80, false, true),
-      input(prefix, 'root', 'projectRoot', project?.root, 1000, false, true),
-      input(prefix, 'notes', 'projectNotes', project?.notes, 1200, true),
+      const prefix = 'project-' + (index === undefined ? 'new' : index);
+      const message = failure(prefix);
+      const id = errorId(prefix + '-root');
+      return h('form', {
+        key: prefix + text,
+        onSubmit: event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          let root;
+          try { root = normalizeProjectRoot(value(form, 'root')); }
+          catch (cause) { showFieldError(controlOf(form, 'root'), id, (cause && cause.message) || String(cause)); return; }
+          clearFieldError(controlOf(form, 'root'), id);
+          const next = { root, name: value(form, 'name'), notes: value(form, 'notes') };
+          void commit(prefix, current => {
+            const at = project ? current.projects.findIndex(item => item.root === project.root) : -1;
+            const projects = at === -1
+              ? [...current.projects, next]
+              : current.projects.map((item, position) => (position === at ? next : item));
+            const libraries = current.libraries.map(item => (project && item.scope === project.root ? { ...item, scope: root } : item));
+            return { projects, libraries };
+          });
+        },
+      },
+      message ? h('p', { className: 'strong-settings__field-error', role: 'alert' }, message) : null,
+      field(prefix, 'name', 'projectName', project && project.name, 80, false, true),
+      field(prefix, 'root', 'projectRoot', project && project.root, 1000, false, true),
+      field(prefix, 'notes', 'projectNotes', project && project.notes, 1200, true, false),
       h('button', { type: 'submit', disabled }, t('projectSave')),
-      project ? h('button', { type: 'button', disabled, onClick: () => { void save({ projects: settings.projects.filter((_, at) => at !== index), libraries: settings.libraries.filter(item => item.scope !== project.root) }); } }, t('projectDelete')) : null);
+      project ? h('button', {
+        type: 'button',
+        disabled,
+        onClick: () => {
+          void commit(prefix, current => ({
+            projects: current.projects.filter(item => item.root !== project.root),
+            libraries: current.libraries.filter(item => item.scope !== project.root),
+          }));
+        },
+      }, t('projectDelete')) : null);
     }
+
     function libraryForm(library, index) {
-      const prefix = `library-${index ?? 'new'}`;
-      const scopeId = `${surfaceId}-${prefix}-scope`, kindId = `${surfaceId}-${prefix}-kind`;
-      return h('form', { key: prefix + text, onSubmit: event => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const next = Object.fromEntries(['id', 'name', 'kind', 'location', 'ref', 'scope'].map(name => [name, value(form, name)]));
-        void save({ ...settings, libraries: index === undefined ? [...settings.libraries, next] : settings.libraries.map((item, at) => at === index ? next : item) });
-      } },
-      input(prefix, 'id', 'libraryId', library?.id, 48, false, true), input(prefix, 'name', 'libraryName', library?.name, 80, false, true),
-      h('div', { className: 'strong-knowledge__field' }, h('label', { htmlFor: kindId }, t('libraryKind')),
-        h('select', { id: kindId, name: 'kind', defaultValue: library?.kind ?? 'local', disabled }, h('option', { value: 'local' }, t('libraryLocal')), h('option', { value: 'github' }, t('libraryGithub')))),
-      input(prefix, 'location', 'libraryLocation', library?.location, 1000, false, true), input(prefix, 'ref', 'libraryRef', library?.ref, 150),
-      h('div', { className: 'strong-knowledge__field' }, h('label', { htmlFor: scopeId }, t('libraryScope')),
-        h('select', { id: scopeId, name: 'scope', defaultValue: library?.scope ?? 'global', disabled }, h('option', { value: 'global' }, t('libraryGlobal')), ...settings.projects.map(project => h('option', { key: project.root, value: project.root }, project.name)))),
+      const prefix = 'library-' + (index === undefined ? 'new' : index);
+      const message = failure(prefix);
+      return h('form', {
+        key: prefix + text,
+        onSubmit: event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const next = {
+            id: value(form, 'id'), name: value(form, 'name'), kind: value(form, 'kind'),
+            location: value(form, 'location'), ref: value(form, 'ref'), scope: value(form, 'scope'),
+          };
+          void commit(prefix, current => {
+            const at = library ? current.libraries.findIndex(item => item.id === library.id) : -1;
+            const libraries = at === -1
+              ? [...current.libraries, next]
+              : current.libraries.map((item, position) => (position === at ? next : item));
+            return { ...current, libraries };
+          });
+        },
+      },
+      message ? h('p', { className: 'strong-settings__field-error', role: 'alert' }, message) : null,
+      field(prefix, 'name', 'libraryName', library && library.name, 80, false, true),
+      field(prefix, 'id', 'libraryId', library && library.id, 48, false, true),
+      selectField(prefix, 'kind', 'libraryKind', [['local', t('libraryLocal')], ['github', t('libraryGithub')]], library ? library.kind : 'local'),
+      field(prefix, 'location', 'libraryLocation', library && library.location, 1000, false, true),
+      field(prefix, 'ref', 'libraryRef', library && library.ref, 150, false, false),
+      selectField(prefix, 'scope', 'libraryScope', scopeOptions(), library ? library.scope : 'global'),
       h('button', { type: 'submit', disabled }, t('librarySave')),
-      library ? h('button', { type: 'button', disabled, onClick: () => { void save({ ...settings, libraries: settings.libraries.filter((_, at) => at !== index) }); } }, t('libraryDelete')) : null);
+      library ? h('button', {
+        type: 'button',
+        disabled,
+        onClick: () => {
+          void commit(prefix, current => ({
+            ...current,
+            libraries: current.libraries.filter(item => item.id !== library.id),
+          }));
+        },
+      }, t('libraryDelete')) : null);
     }
-    return h('div', { id: `${surfaceId}-knowledgeConfig`, className: 'strong-settings__group strong-knowledge' },
-      h('h3', null, t('knowledgeTitle')), h('p', { className: 'strong-settings__hint' }, t('knowledgeHint')),
+
+    const heading = [
+      h('h3', null, t('knowledgeTitle')),
+      h('p', { className: 'strong-settings__hint' }, t('knowledgeHint')),
       h('p', { className: 'strong-settings__hint' }, t('knowledgeBudget')),
-      !settings.projects.length && !settings.libraries.length ? h('p', { className: 'strong-settings__hint' }, t('knowledgeEmpty')) : null,
-      ...settings.projects.map((project, index) => h('details', { key: project.root }, h('summary', null, project.name, ' · ', t('knowledgeEdit')), projectForm(project, index))),
-      h('details', null, h('summary', null, t('projectAdd')), projectForm()),
-      ...settings.libraries.map((library, index) => h('details', { key: library.id }, h('summary', null, library.name, ' · ', library.scope === 'global' ? t('libraryGlobal') : settings.projects.find(project => project.root === library.scope)?.name, ' · ', t('knowledgeEdit')), libraryForm(library, index))),
-      h('details', null, h('summary', null, t('libraryAdd')), h('p', { className: 'strong-settings__hint' }, t('knowledgeLocalHint')), libraryForm()));
+    ];
+    const surface = (extra) => h('div', {
+      id: surfaceId + '-knowledgeConfig',
+      className: 'strong-settings__group strong-knowledge',
+      'aria-busy': busy ? 'true' : 'false',
+    }, ...heading, ...extra);
+
+    if (damaged) {
+      const canRestore = typeof recoverable === 'string' && recoverable.length > 0;
+      return surface([
+        h('div', { className: 'strong-settings__field-error', role: 'alert', key: 'damaged' },
+          h('p', null, t('knowledgeDamaged')),
+          h('p', { className: 'strong-settings__hint' }, damaged)),
+        h('div', { className: 'strong-knowledge__field', key: 'raw' },
+          h('label', { htmlFor: surfaceId + '-knowledge-raw' }, t('knowledgeDamagedRaw')),
+          h('textarea', { id: surfaceId + '-knowledge-raw', className: 'strong-knowledge__raw', readOnly: true, rows: 6, defaultValue: text })),
+        h('div', { className: 'strong-knowledge__actions', key: 'restore' },
+          h('button', { type: 'button', disabled: disabled || !canRestore, onClick: () => { void restoreValue(); } }, t('knowledgeRestore')),
+          confirmBlock('damaged')),
+        canRestore ? null : h('p', { className: 'strong-settings__hint', key: 'missing' }, t('knowledgeRestoreMissing')),
+      ]);
+    }
+
+    const empty = settings.projects.length === 0 && settings.libraries.length === 0;
+    return surface([
+      empty ? h('p', { className: 'strong-settings__hint', key: 'empty' }, t('knowledgeEmpty')) : null,
+      ...settings.projects.map((project, index) => h('details', { key: project.root },
+        h('summary', null, project.name + ' · ' + t('knowledgeEdit')),
+        projectForm(project, index))),
+      h('details', { key: 'project-new' }, h('summary', null, t('projectAdd')), projectForm()),
+      ...settings.libraries.map((library, index) => h('details', { key: library.id },
+        h('summary', null, library.name + ' · ' + t('knowledgeEdit')),
+        libraryForm(library, index))),
+      h('details', { key: 'library-new' },
+        h('summary', null, t('libraryAdd')),
+        h('p', { className: 'strong-settings__hint' }, t('knowledgeLocalHint')),
+        libraryForm()),
+      empty ? null : h('div', { className: 'strong-knowledge__actions', key: 'clear' }, confirmBlock('all')),
+    ]);
   };
 }
 
@@ -323,7 +696,7 @@ const SETTINGS_CSS = `
 .strong-settings__row label{display:block;font-size:14px;font-weight:550}.strong-settings__row select,.strong-settings__row input[type=number],.strong-settings__row input[type=text],.strong-settings textarea{font:inherit;color:inherit;background:transparent;border:1px solid var(--ss-line);border-radius:8px;min-height:38px;padding:8px 10px;width:100%}
 .strong-settings__row option{color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-layer-3,Canvas)}.strong-settings input[type=checkbox]{width:36px;height:22px;justify-self:end;accent-color:var(--dsw-alias-state-business-primary,#63764b);cursor:pointer}
 .strong-settings input:focus-visible,.strong-settings select:focus-visible,.strong-settings textarea:focus-visible,.strong-settings button:focus-visible,.strong-settings summary:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#63764b);outline-offset:3px}
-.strong-settings__row :disabled,.strong-settings textarea:disabled{opacity:.5;cursor:not-allowed}.strong-settings textarea{resize:vertical;min-height:78px;margin-top:10px}.strong-settings__footer{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:22px}
+.strong-settings__row :disabled,.strong-settings textarea:disabled{opacity:.5;cursor:not-allowed}.strong-settings[aria-busy=true] .strong-settings__control,.strong-settings[aria-busy=true] .strong-knowledge{opacity:.65}.strong-settings__label{display:flex;flex-direction:column;gap:2px;min-width:0}.strong-settings__control{display:flex;flex-direction:column;gap:4px;min-width:0}.strong-settings__field-error{color:var(--dsw-alias-state-error-primary,#b42318);font-size:12.5px;margin:0}.strong-settings__field-error[hidden]{display:none}.strong-settings textarea{resize:vertical;min-height:78px;margin-top:10px}.strong-settings__footer{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:22px}
 .strong-settings button{font:inherit;color:inherit;border:1px solid var(--ss-line);border-radius:8px;background:transparent;padding:8px 12px;cursor:pointer}.strong-settings button:disabled{opacity:.5;cursor:not-allowed}.strong-settings__status{min-height:24px;color:var(--ss-muted);font-size:13px}.strong-settings__error{color:var(--dsw-alias-state-error-primary,#b42318)}
 .strong-settings details{margin-top:24px}.strong-settings summary{font-size:14px;font-weight:550;cursor:pointer}.strong-settings__notice{padding:12px 14px;background:color-mix(in srgb,currentColor 5%,transparent);border-radius:8px;margin-top:14px!important}
 .strong-knowledge__field{margin:14px 0}.strong-knowledge label{display:block;font-size:13px;margin:0 0 6px}.strong-knowledge input,.strong-knowledge select{font:inherit;color:inherit;background:transparent;border:1px solid var(--ss-line);border-radius:8px;min-height:38px;padding:8px 10px;width:100%}.strong-knowledge button{margin:4px 8px 4px 0}.strong-knowledge summary{overflow-wrap:anywhere}.strong-knowledge textarea{margin-top:0}
@@ -381,6 +754,7 @@ const EN = Object.freeze({
   design: 'Design preferences', brand: 'Allow brand colors', brandHint: 'Use brand colors when a project needs them.', intent: 'Brand intent', intentHint: 'Optional design direction, up to 200 characters. Saved when you leave the field.',
   advanced: 'Advanced limits', advancedHint: 'Custom limits override profile defaults. Number edits save when you leave the field.',
   maxOutputChars: 'Output characters', maxFiles: 'Files per scan', maxFileBytes: 'Bytes per file', maxSkillLoads: 'Skill loads per call',
+  invalidNumber: 'Enter a whole number between',
   reset: 'Use inherited settings',
   saved: 'Saved', saving: 'Saving…', refused: 'The change was refused. The saved profile values have been reloaded.', failed: 'Could not save. Check the connection and try again.',
 });
@@ -432,6 +806,7 @@ const ZH = Object.freeze({
   design: '设计偏好', brand: '允许品牌色', brandHint: '项目需要时使用品牌色。', intent: '品牌意图', intentHint: '可选的设计方向，最多 200 字；离开输入框时保存。',
   advanced: '高级限制', advancedHint: '自定义限制优先于资源档位的默认值；离开数字输入框时保存。',
   maxOutputChars: '输出字符数', maxFiles: '每次扫描文件数', maxFileBytes: '单文件字节数', maxSkillLoads: '单次技能加载数',
+  invalidNumber: '请输入介于以下范围的整数：',
   reset: '恢复继承设置', saved: '已保存', saving: '正在保存…',
   refused: '更改未被接受，已重新加载保存的配置。', failed: '保存失败，请检查连接后重试。',
 });
@@ -458,55 +833,79 @@ function createSettingsSection(h) {
           h('p', { className: 'strong-settings__hint' }, t('availabilityLogs'))));
     }
     const value = state.value;
-    const disabled = !state.writable || state.saving;
+    // Saving must not disable controls: a disabled control loses keyboard focus
+    // mid-edit. The section advertises aria-busy and a read-only style instead.
+    const disabled = !state.writable;
+    const busy = state.saving === true;
     const thinkingDisabled = disabled || value.enhancedThinking !== true;
     const fieldId = field => `${id}-${field}`;
     const hintId = field => `${fieldId(field)}-hint`;
-    function row(field, label, hint, control) {
+    const errorId = field => `${fieldId(field)}-error`;
+    // Only reference ids that actually exist: a hint is optional, and the
+    // inline error node is rendered for text and number fields.
+    const describedBy = (field, hint, error) => {
+      const ids = [hint ? hintId(field) : '', error ? errorId(field) : ''].filter(Boolean);
+      return ids.length ? { 'aria-describedby': ids.join(' ') } : {};
+    };
+    // A <p> inside <label> is invalid content and makes screen readers read the
+    // hint twice, so the hint is a sibling of the label inside the same cell.
+    function row(field, label, hint, control, error) {
       return h('div', { className: 'strong-settings__row', key: field },
-        h('div', null, h('label', { htmlFor: fieldId(field) }, t(label)),
-          hint ? h('p', { id: hintId(field), className: 'strong-settings__hint' }, t(hint)) : null), control);
+        h('div', { className: 'strong-settings__label' },
+          h('label', { htmlFor: fieldId(field) }, t(label)),
+          hint ? h('p', { id: hintId(field), className: 'strong-settings__hint' }, t(hint)) : null),
+        h('div', { className: 'strong-settings__control' }, control, error ?? null));
     }
     function select(field, label, hint, options, isDisabled = disabled) {
       return row(field, label, hint, h('select', {
         id: fieldId(field), value: value[field], disabled: isDisabled,
-        'aria-describedby': hintId(field), onChange: event => { void props.set(field, event.currentTarget.value); },
+        ...describedBy(field, hint, false), onChange: event => { void props.set(field, event.currentTarget.value); },
       }, ...options.map(([choice, key]) => h('option', { key: choice, value: choice }, t(key)))));
     }
     function text(field, label, hint, maxLength, placeholder, isDisabled = disabled) {
+      const id = errorId(field);
       return row(field, label, hint, h('input', {
         key: `${field}:${value[field] ?? ''}`, id: fieldId(field), type: 'text', maxLength, placeholder,
-        defaultValue: value[field] ?? '', disabled: isDisabled, 'aria-describedby': hintId(field),
+        defaultValue: value[field] ?? '', disabled: isDisabled, ...describedBy(field, hint, true),
+        onInput: event => { clearFieldError(event.currentTarget, id); },
         onBlur: event => {
           const input = event.currentTarget;
           if (input.value !== (value[field] ?? '')) {
             void props.set(field, input.value).then(accepted => { if (!accepted) input.value = value[field] ?? ''; });
           }
         },
-      }));
+      }), h('p', { className: 'strong-settings__field-error', id, role: 'alert', hidden: true }, ''));
     }
     function toggle(field, label, hint, isDisabled = disabled) {
       return row(field, label, hint, h('input', {
         id: fieldId(field), type: 'checkbox', role: 'switch', checked: value[field] === true,
-        disabled: isDisabled, 'aria-describedby': hintId(field),
+        disabled: isDisabled, ...describedBy(field, hint, false),
         onChange: event => { void props.set(field, event.currentTarget.checked); },
       }));
     }
     function limit(field, min, max) {
+      const id = errorId(field);
       return row(field, field, null, h('input', {
         // The key adopts externally saved values while allowing an incomplete local edit until blur.
         key: `${field}:${value[field]}`, id: fieldId(field), type: 'number', min, max, step: 1,
-        defaultValue: value[field], disabled,
+        defaultValue: value[field], disabled, ...describedBy(field, null, true),
+        onInput: event => { clearFieldError(event.currentTarget, id); },
         onBlur: event => {
           const input = event.currentTarget;
-          if (input.value !== String(value[field])) {
-            if (input.value === '' || !input.checkValidity()) { input.reportValidity(); input.value = String(value[field]); return; }
-            void props.set(field, Number(input.value)).then(accepted => { if (!accepted) input.value = String(value[field]); });
+          if (input.value === String(value[field])) { clearFieldError(input, id); return; }
+          const next = Number(input.value);
+          // Keep the typed text and the message visible: clearing it on the spot
+          // leaves the user without the reason the value was refused.
+          if (input.value.trim() === '' || !Number.isInteger(next) || next < min || next > max || !input.checkValidity()) {
+            showFieldError(input, id, `${t('invalidNumber')} ${min}–${max}`);
+            return;
           }
+          clearFieldError(input, id);
+          void props.set(field, next).then(accepted => { if (!accepted) input.value = String(value[field]); });
         },
-      }));
+      }), h('p', { className: 'strong-settings__field-error', id, role: 'alert', hidden: true }, ''));
     }
-    return h('section', { className: 'strong-settings', 'aria-labelledby': headingId, 'aria-busy': state.saving },
+    return h('section', { className: 'strong-settings', 'aria-labelledby': headingId, 'aria-busy': busy ? 'true' : 'false' },
       h('h2', { id: headingId }, t('title')),
       h('p', { className: 'strong-settings__intro' }, t('intro')),
       h('p', { className: 'strong-settings__hint' }, t('persistence')),
@@ -559,21 +958,23 @@ function createSettingsSection(h) {
           limit('maxFileBytes', 1024, 262144), limit('maxSkillLoads', 1, 2))),
       h('div', { className: 'strong-settings__group' }, h('h3', null, t('design')),
         toggle('allowBrandColors', 'brand', 'brandHint'),
-        h('label', { htmlFor: fieldId('brandIntent') }, t('intent')),
-        h('p', { className: 'strong-settings__hint', id: hintId('brandIntent') }, t('intentHint')),
-        h('textarea', {
+        row('brandIntent', 'intent', 'intentHint', h('textarea', {
           key: `brandIntent:${value.brandIntent ?? ''}`, id: fieldId('brandIntent'),
           maxLength: 200, rows: 2, defaultValue: value.brandIntent ?? '', disabled,
           'aria-describedby': hintId('brandIntent'),
+          onInput: event => { clearFieldError(event.currentTarget, errorId('brandIntent')); },
           onBlur: event => {
             const input = event.currentTarget;
             if (input.value !== (value.brandIntent ?? '')) {
               void props.set('brandIntent', input.value).then(accepted => { if (!accepted) input.value = value.brandIntent ?? ''; });
             }
           },
-        })),
-      h(KnowledgeEditor, { text: value.knowledgeConfig ?? '', disabled, set: props.set, t, surfaceId: id }),
+        }), h('p', { className: 'strong-settings__field-error', id: errorId('brandIntent'), role: 'alert', hidden: true }, ''))),
+      // update() merges inside the controller's per-field queue; refresh() repaints
+      // local outcomes that are not part of the saved snapshot.
+      h(KnowledgeEditor, { text: value.knowledgeConfig ?? '', disabled, busy, set: props.set, update: props.update, refresh: props.refresh, t, surfaceId: id }),
       h('div', { className: 'strong-settings__footer' },
+        // Reset restores inherited values; project cards and knowledge sources are not inherited state.
         h('button', { type: 'button', disabled, onClick: () => { void props.reset(); } }, t('reset')),
         h('div', { className: `strong-settings__status${state.error ? ' strong-settings__error' : ''}`, role: state.error ? 'alert' : 'status', 'aria-live': 'polite' },
           state.saving ? t('saving') : state.error ? (EN[state.error] ? t(state.error) : state.error) : state.notice ? t(state.notice) : '')));
@@ -603,12 +1004,15 @@ function createClientPlugin(React) {
         }, 'strong-skills: settings styles');
       }
       const controller = createSettingsController(ctx.configForms.get(SETTINGS_ENTRY));
-      ctx.effect(() => () => { controller.dispose(); }, 'strong-skills: settings subscription');
+      ctx.effect(() => () => { controller.dispose(); resetKnowledgeUi(); }, 'strong-skills: settings subscription');
       const t = ctx.locale.bind(localeNamespace);
       const face = surfaceId => ({
         hooks: { strongSettings: controller.store },
         surfaceId,
         set: controller.set,
+        // Document-shaped values merge against the Host's current value instead of a render snapshot.
+        update: controller.update,
+        refresh: controller.refresh,
         reset: controller.reset,
       });
       // Keep the plugin's own page discoverable before its Host namespace is

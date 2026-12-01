@@ -4,10 +4,10 @@ import { validateArguments as validateSchema } from './validation.mjs';
 import { fitResult } from './budget.mjs';
 
 export const EXTRA_TOOLS = Object.freeze([
-  { name: 'strong_code', description: '只读代码定位：symbols 声明、imports 导入图、diagnostics 报错并补源码；启发式且有上限。', inputSchema: { type: 'object', properties: {
+  { name: 'strong_code', description: '只读定位：symbols 声明、imports 导入图、diagnostics（贴原始报错）。', inputSchema: { type: 'object', properties: {
     action: { type: 'string', enum: ['symbols', 'imports', 'diagnostics'] }, path: { type: 'string', maxLength: 1000 }, text: { type: 'string', maxLength: 5000 }, limit: { type: 'integer', minimum: 1, maximum: 80, description: '最多 80' },
   }, required: ['action'], additionalProperties: false } },
-  { name: 'strong_review', description: '只读审查 diff：变更文件、风险位置、相关测试与验证脚本；仅建议。', inputSchema: { type: 'object', properties: {
+  { name: 'strong_review', description: '只读审查 diff：变更文件、风险位置与相关测试。', inputSchema: { type: 'object', properties: {
     path: { type: 'string', maxLength: 1000 }, limit: { type: 'integer', minimum: 1, maximum: 80, description: '最多 80' },
     scope: { type: 'string', enum: ['unstaged', 'staged', 'all'] },
   }, additionalProperties: false } },
@@ -130,6 +130,7 @@ async function sourceFiles(workspace, selected, signal, includeRootInventory = f
   let lineCount = 0;
   let charCount = 0;
   let truncated = map.truncated || roots.truncated;
+  const unreadable = new Set();
   let charLimitReached = false;
   const names = (map.files ?? []).filter((name) => SOURCE_EXTENSIONS.test(name));
   for (const name of names.slice(0, MAX_SOURCE_FILES)) {
@@ -143,7 +144,13 @@ async function sourceFiles(workspace, selected, signal, includeRootInventory = f
       const read = await workspace.run({ action: 'read', path: name, start, limit: Math.min(readLimit, MAX_LINES - lineCount, perFileLines + 1 - start) }, { signal });
       reads++;
       total = read.totalLines ?? 0;
-      if (!read.lines?.length) { truncated ||= total >= start; break; }
+      if (!read.lines?.length) {
+        // read reports why a file produced nothing (binary, oversized, changed
+        // during read). Skip the file instead of pushing an empty source.
+        if (start === 1 && read.totalLines === undefined) { unreadable.add(name); truncated = true; break; }
+        truncated ||= total >= start;
+        break;
+      }
       for (const line of read.lines) {
         if (charCount + line.text.length + 1 > MAX_CHARS) { truncated = true; charLimitReached = true; break; }
         lines.push(line.text);
@@ -158,6 +165,7 @@ async function sourceFiles(workspace, selected, signal, includeRootInventory = f
       if (charLimitReached || charCount >= MAX_CHARS || lineCount >= MAX_LINES) break;
     }
     if (start <= total) truncated = true;
+    if (!lines.length && unreadable.has(name)) continue;
     sources.push({ path: name, source: lines.join('\n') });
     if (charLimitReached || reads >= MAX_READS || lineCount >= MAX_LINES || charCount >= MAX_CHARS) break;
   }

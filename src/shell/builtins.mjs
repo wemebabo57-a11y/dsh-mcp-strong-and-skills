@@ -968,6 +968,18 @@ export function createBuiltins(shell) {
     return 0;
   });
 
+  // Every cwd change has to move the host process directory too: external
+  // commands are spawned with scope.hostCwd, so a stale value makes pushd look
+  // like it worked while children still run in the old directory.
+  const moveTo = (scope, target) => {
+    const previous = scope.cwd;
+    let host;
+    try { host = scope.fs.resolve(target, '/').host; } catch { host = scope.hostCwd; }
+    scope.vars.set('OLDPWD', previous);
+    scope.cwd = target;
+    scope.hostCwd = host;
+    scope.vars.set('PWD', target);
+  };
   define(['dirs'], (scope, args, io) => {
     const stack = scope.dirstack || [];
     io.write([scope.cwd].concat(stack.slice().reverse()).join(' ') + '\n');
@@ -982,13 +994,13 @@ export function createBuiltins(shell) {
     try { info = scope.fs.stat(target, '/'); } catch { io.error('pushd: ' + args[0] + ': No such file or directory\n'); return 1; }
     if (!info.isDir) { io.error('pushd: ' + args[0] + ': Not a directory\n'); return 1; }
     scope.dirstack.push(scope.cwd);
-    scope.cwd = target;
+    moveTo(scope, target);
     return 0;
   });
   define(['popd'], (scope, args, io) => {
     const stack = scope.dirstack || [];
     if (!stack.length) { io.error('popd: directory stack empty\n'); return 1; }
-    scope.cwd = stack.pop();
+    moveTo(scope, stack.pop());
     return 0;
   });
 

@@ -206,6 +206,7 @@ class Lexer {
       else { op = '<'; this.i += 1; }
     } else if (src.startsWith('>>', this.i)) { op = '>>'; this.i += 2; }
     else if (src.startsWith('>&', this.i)) { op = '>&'; this.i += 2; }
+    else if (src.startsWith('>|', this.i)) { op = '>|'; this.i += 2; }
     else { op = '>'; this.i += 1; }
     if (op === '<<') {
       const { delim, quoted } = this.readHeredocDelimiter();

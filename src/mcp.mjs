@@ -74,7 +74,10 @@ export function startMcp({ root, config = {}, input = process.stdin, output = pr
           ? { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
           : tool.name === 'strong_browse'
             ? { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
-            : { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: tool.name === 'strong_web' || (tool.name === 'strong_context' && remoteKnowledge) } })) };
+            // The task list only changes this process's memory: not read-only, not destructive.
+            : tool.name === 'strong_task'
+              ? { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+              : { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: tool.name === 'strong_web' || (tool.name === 'strong_context' && remoteKnowledge) } })) };
     }
     if (method === 'tools/call') {
       if (!params || typeof params.name !== 'string' || !tools.some(tool => tool.name === params.name)) throw Object.assign(new Error('Unknown tool'), { rpcCode: -32602 });

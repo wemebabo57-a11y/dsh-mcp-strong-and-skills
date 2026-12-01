@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
@@ -12,7 +15,7 @@ const VIEWPORT = { width: 1280, height: 900 };
 
 export const BROWSE_TOOL = Object.freeze({
   name: 'strong_browse',
-  description: '无窗口真实 Chrome/Edge。open 打开网址；snapshot 取正文和可交互元素；view 返回正文与截图；screenshot 保存截图；click/hover/drag/mouse 真实鼠标；type 写输入框（无 selector 写当前焦点）；press 支持组合键（Ctrl+A 等）；scroll/wait/close；多命中用 index 选第几个。只取文本优先 strong_web。',
+  description: '无窗口浏览器：真实鼠标键盘、截图与 DOM；只取文本用 strong_web。',
   inputSchema: {
     type: 'object',
     properties: {
@@ -27,10 +30,10 @@ export const BROWSE_TOOL = Object.freeze({
       toX: { type: 'number' },
       toY: { type: 'number' },
       button: { type: 'string', enum: ['left', 'right', 'middle'] },
-      clickCount: { type: 'integer', minimum: 1, maximum: 3 },
-      ms: { type: 'integer', minimum: 0, maximum: 30000 },
+      clickCount: { type: 'integer', maximum: 3 },
+      ms: { type: 'integer', maximum: 30000 },
       fullPage: { type: 'boolean' },
-      maxChars: { type: 'integer', minimum: 500, maximum: 20000 },
+      maxChars: { type: 'integer', maximum: 20000 },
       quality: { type: 'integer', minimum: 30, maximum: 95 },
     },
     required: ['action'],
@@ -158,7 +161,7 @@ class Cdp {
       try { payload = JSON.parse(String(event.data)); } catch { return; }
       if (!payload.id) {
         const handlers = this.listeners.get(payload.method);
-        if (handlers) for (const handler of handlers) { try { handler(payload.params); } catch { /* listener error is non-fatal */ } }
+        if (handlers) for (const handler of handlers) { try { handler(payload.params, payload.sessionId); } catch { /* listener error is non-fatal */ } }
         return;
       }
       const entry = this.pending.get(payload.id);
@@ -190,13 +193,16 @@ class Cdp {
     });
   }
 
-  send(method, params = {}) {
+  // sessionId addresses a flattened child target; without it the command goes
+  // to the root session this socket was opened on.
+  send(method, params = {}, sessionId = null) {
     if (this.closed) return Promise.reject(new WorkspaceError('BROWSER_CLOSED', '浏览器会话已关闭。'));
     this.seq += 1;
     const id = this.seq;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      try { this.socket.send(JSON.stringify({ id, method, params })); }
+      const message = sessionId ? { id, method, params, sessionId } : { id, method, params };
+      try { this.socket.send(JSON.stringify(message)); }
       catch (error) { this.pending.delete(id); reject(new WorkspaceError('BROWSER_CDP_FAILED', error.message)); }
       setTimeout(() => {
         if (this.pending.has(id)) { this.pending.delete(id); reject(new WorkspaceError('BROWSER_TIMEOUT', method + ' 超时')); }
@@ -222,7 +228,7 @@ async function fetchJson(url) {
   return response.json();
 }
 
-async function launch(executable) {
+async function launch(executable, { proxyPort = 0 } = {}) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-strong-browse-'));
   const args = [
     '--headless=new',
@@ -235,6 +241,9 @@ async function launch(executable) {
     '--hide-scrollbars',
     '--mute-audio',
     '--window-size=' + VIEWPORT.width + ',' + VIEWPORT.height,
+    // Everything the renderer connects to goes through the policy proxy, which
+    // pins the validated address; the bypass list keeps loopback inside it.
+    ...(proxyPort ? ['--proxy-server=http://127.0.0.1:' + proxyPort, '--proxy-bypass-list=<-loopback>'] : []),
     'about:blank',
   ];
   const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: false });
@@ -283,26 +292,186 @@ function pageTarget(list) {
 // fetch() from page scripts — is paused here and checked against the same
 // public-address policy as strong_web. Without this, open() bypassed SSRF
 // protection entirely and a public page could still reach metadata endpoints.
-async function guardBrowserRequest(cdp, params, session) {
+async function guardBrowserRequest(cdp, params, session, sessionId = null) {
   const requestId = params?.requestId;
   const raw = params?.request?.url;
   if (!requestId || typeof raw !== 'string') return;
   try {
     const url = new URL(raw);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      await cdp.send('Fetch.continueRequest', { requestId });
+      await cdp.send('Fetch.continueRequest', { requestId }, sessionId);
       return;
     }
     await assertPublicUrl(url, session.allowPrivate === true);
-    await cdp.send('Fetch.continueRequest', { requestId });
+    await cdp.send('Fetch.continueRequest', { requestId }, sessionId);
   } catch {
     // Policy denials and DNS failures both fail closed.
-    await cdp.send('Fetch.failRequest', { requestId, errorReason: 'AccessDenied' }).catch(() => {});
+    await cdp.send('Fetch.failRequest', { requestId, errorReason: 'AccessDenied' }, sessionId).catch(() => {});
   }
 }
 
+const FETCH_PATTERNS = Object.freeze([
+  { urlPattern: 'http://*', requestStage: 'Request' },
+  { urlPattern: 'https://*', requestStage: 'Request' },
+]);
+
+// The Fetch domain only pauses http(s): a page script can still open a
+// WebSocket to a local service, and a hostname re-resolved by Chrome escapes the
+// address the guard validated. Both are connection-level problems, so the
+// browser is pointed at a loopback proxy that applies the same policy to every
+// connection (absolute-URI requests, CONNECT tunnels and ws upgrades) and pins
+// the address it resolved.
+function hostPortTarget(authority, fallbackPort) {
+  const text = String(authority ?? '').trim();
+  if (!text) throw new WorkspaceError('WEB_BLOCKED_URL', '代理收到空的连接目标。');
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(text);
+  if (bracketed) return { host: bracketed[1], port: Number(bracketed[2] ?? fallbackPort) };
+  const split = /^([^:]+)(?::(\d+))?$/.exec(text);
+  if (!split) throw new WorkspaceError('WEB_BLOCKED_URL', '无法解析连接目标：' + text);
+  return { host: split[1], port: Number(split[2] ?? fallbackPort) };
+}
+
+async function assertAllowedTarget(url, allowPrivate) {
+  try {
+    return await assertPublicUrl(url, allowPrivate);
+  } catch (error) {
+    if (error instanceof WorkspaceError) throw error;
+    throw new WorkspaceError('WEB_BLOCKED_URL', '无法校验连接目标：' + (error?.message ?? 'unknown'));
+  }
+}
+
+function pinOptions(pinned) {
+  if (!pinned) return {};
+  return {
+    lookup: (name, options, callback) => {
+      if (options && options.all) callback(null, [{ address: pinned.address, family: pinned.family }]);
+      else callback(null, pinned.address, pinned.family);
+    },
+  };
+}
+
+async function startPolicyProxy(session) {
+  const deny = (socket, code = 403) => {
+    try { socket.end('HTTP/1.1 ' + code + ' Blocked\r\nConnection: close\r\n\r\n'); } catch { /* already gone */ }
+  };
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      let url;
+      try { url = new URL(req.url); }
+      catch { res.writeHead(400); res.end('bad proxy target'); return; }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') { res.writeHead(403); res.end('blocked'); return; }
+      let pinned = null;
+      try { pinned = await assertAllowedTarget(url, session.allowPrivate); }
+      catch { res.writeHead(403); res.end('blocked'); return; }
+      const transport = url.protocol === 'https:' ? https : http;
+      const upstream = transport.request({
+        protocol: url.protocol,
+        hostname: url.hostname.replace(/^\[|\]$/g, ''),
+        port: url.port || undefined,
+        path: url.pathname + url.search,
+        method: req.method,
+        headers: { ...req.headers, host: url.host },
+        ...pinOptions(pinned),
+      }, response => {
+        res.writeHead(response.statusCode ?? 502, response.headers);
+        response.pipe(res);
+      });
+      upstream.on('error', () => { try { res.writeHead(502); res.end('upstream error'); } catch { /* headers sent */ } });
+      req.pipe(upstream);
+    })();
+  });
+  server.on('connect', (req, socket) => {
+    void (async () => {
+      socket.on('error', () => {});
+      let target;
+      let pinned = null;
+      try {
+        target = hostPortTarget(req.url, 443);
+        const url = new URL('https://' + (target.host.includes(':') ? '[' + target.host + ']' : target.host) + ':' + target.port + '/');
+        pinned = await assertAllowedTarget(url, session.allowPrivate);
+      } catch { deny(socket); return; }
+      const upstream = net.connect({ host: target.host, port: target.port, ...pinOptions(pinned) });
+      upstream.on('error', () => deny(socket, 502));
+      upstream.on('connect', () => {
+        try { socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); } catch { /* gone */ }
+        upstream.pipe(socket); socket.pipe(upstream);
+      });
+      socket.on('close', () => upstream.destroy());
+    })();
+  });
+  // Plain ws:// upgrade: the handshake arrives as an absolute-URI GET and has to
+  // be relayed byte for byte after the same policy check.
+  server.on('upgrade', (req, socket) => {
+    void (async () => {
+      socket.on('error', () => {});
+      let url;
+      try { url = new URL(req.url); } catch { deny(socket, 400); return; }
+      if (url.protocol !== 'http:' && url.protocol !== 'ws:') { deny(socket); return; }
+      let pinned = null;
+      try { pinned = await assertAllowedTarget(new URL('http:' + url.host + url.pathname + url.search), session.allowPrivate); }
+      catch { deny(socket); return; }
+      const upstream = net.connect({ host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80), ...pinOptions(pinned) });
+      upstream.on('error', () => deny(socket, 502));
+      upstream.on('connect', () => {
+        const headers = Object.entries(req.headers).map(([key, value]) => key + ': ' + value).join('\r\n');
+        upstream.write(req.method + ' ' + url.pathname + url.search + ' HTTP/1.1\r\n' + headers + '\r\n\r\n');
+        upstream.pipe(socket); socket.pipe(upstream);
+      });
+      socket.on('close', () => upstream.destroy());
+    })();
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return { port: server.address().port, close: () => { try { server.close(); } catch { /* already closed */ } } };
+}
+
+// A popup (target=_blank) or an out-of-process iframe runs in its own CDP
+// session, where the page-level Fetch domain is not enabled. Every attached
+// target is paused, guarded and resumed here so it cannot escape the policy.
+async function guardAttachedTarget(browser, params, session) {
+  const sessionId = params?.sessionId;
+  if (!sessionId) return;
+  try {
+    // The page this session drives already has Fetch enabled on its own
+    // connection; enabling it twice would double-report every request.
+    if (params?.targetInfo?.targetId !== session.mainTargetId) {
+      await browser.send('Fetch.enable', { patterns: FETCH_PATTERNS }, sessionId);
+    }
+  } catch {
+    // A target that refuses the guard stays paused and is never resumed.
+    return;
+  }
+  await browser.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
+}
+
+async function browserGuard(port, session) {
+  let info = null;
+  try { info = await fetchJson('http://127.0.0.1:' + port + '/json/version'); } catch { return null; }
+  if (typeof info?.webSocketDebuggerUrl !== 'string') return null;
+  const browser = await Cdp.connect(info.webSocketDebuggerUrl);
+  browser.on('Target.attachedToTarget', params => { void guardAttachedTarget(browser, params, session); });
+  // Paused requests for an attached target are reported to the connection that
+  // enabled Fetch — this one — so they must be resumed here. Without this the
+  // popup stays paused forever and never loads, even when the address is allowed.
+  browser.on('Fetch.requestPaused', (params, sessionId) => { void guardBrowserRequest(browser, params, session, sessionId); });
+  await browser.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  return browser;
+}
+
 async function startSession(executable, options = {}) {
-  const launched = await launch(executable);
+  // The proxy outlives no session: it is created first so the browser starts
+  // pointed at it, and is closed with the session (or on a failed start).
+  const policy = { allowPrivate: options.webAllowPrivate === true };
+  const proxy = await startPolicyProxy(policy);
+  let launched;
+  try {
+    launched = await launch(executable, { proxyPort: proxy.port });
+  } catch (error) {
+    proxy.close();
+    throw error;
+  }
   try {
     let target = pageTarget(await fetchJson('http://127.0.0.1:' + launched.port + '/json/list'));
     if (!target) {
@@ -314,12 +483,17 @@ async function startSession(executable, options = {}) {
     await cdp.send('Page.enable').catch(() => {});
     await cdp.send('Runtime.enable').catch(() => {});
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: VIEWPORT.width, height: VIEWPORT.height, deviceScaleFactor: 1, mobile: false }).catch(() => {});
-    const session = { executable, cdp, ...launched, queue: Promise.resolve(), gate: new WaitGate(), pending: 0, lastUsed: Date.now(), shotSeq: 0, shotDir: path.join(launched.profile, 'shots'), allowPrivate: options.webAllowPrivate === true };
-    cdp.on('Fetch.requestPaused', params => { void guardBrowserRequest(cdp, params, session); });
+    const session = { executable, cdp, ...launched, proxy, policy, queue: Promise.resolve(), gate: new WaitGate(), pending: 0, lastUsed: Date.now(), shotSeq: 0, shotDir: path.join(launched.profile, 'shots'), allowPrivate: options.webAllowPrivate === true, mainTargetId: target.id, guard: null };
+    cdp.on('Fetch.requestPaused', (params, sessionId) => { void guardBrowserRequest(cdp, params, session, sessionId); });
     // Do not silently continue when the guard cannot be installed.
-    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: 'http://*', requestStage: 'Request' }, { urlPattern: 'https://*', requestStage: 'Request' }] });
+    await cdp.send('Fetch.enable', { patterns: FETCH_PATTERNS });
+    // Popups and out-of-process iframes run in their own CDP session, where the
+    // page-level Fetch domain is not enabled. A browser-scoped attach keeps them
+    // paused until the same guard is installed, so they cannot escape the policy.
+    session.guard = await browserGuard(launched.port, session);
     return session;
   } catch (error) {
+    proxy.close();
     try { launched.child.kill('SIGKILL'); } catch {}
     children.delete(launched.child);
     await fs.rm(launched.profile, { recursive: true, force: true }).catch(() => {});
@@ -331,6 +505,8 @@ async function closeSession(session) {
   if (session.closing) return session.closing;
   session.gate?.wake();
   session.closing = (async () => {
+    session.guard?.close();
+    session.proxy?.close();
     session.cdp.close();
     try { session.child.kill('SIGKILL'); } catch {}
     children.delete(session.child);
@@ -348,7 +524,12 @@ async function closeQueued(session) {
 
 async function sessionFor(root, options) {
   const existing = sessions.get(root);
-  if (existing && !existing.cdp.closed) { existing.lastUsed = Date.now(); existing.allowPrivate = options.webAllowPrivate === true; return existing; }
+  if (existing && !existing.cdp.closed) {
+    existing.lastUsed = Date.now();
+    existing.allowPrivate = options.webAllowPrivate === true;
+    if (existing.policy) existing.policy.allowPrivate = existing.allowPrivate;
+    return existing;
+  }
   if (existing) sessions.delete(root);
   const pending = pendingSessions.get(root);
   if (pending) return pending;
@@ -630,7 +811,6 @@ async function runAction(session, args, signal) {
     const from = await elementPoint(session.cdp, args.selector, args.text, args.index);
     const toX = Number(args.toX);
     const toY = Number(args.toY);
-    if (!Number.isFinite(toX) || !Number.isFinite(toY)) throw new WorkspaceError('INVALID_ARGUMENTS', 'drag 需要 toX 和 toY（目标坐标，可先用 snapshot 的 elements 取得）。');
     await mouseDrag(session.cdp, from, { x: toX, y: toY }, args.button ?? 'left');
     await delay(200);
     const state = await evaluate(session.cdp, PAGE_STATE);
@@ -691,6 +871,21 @@ export async function runBrowseTool(args = {}, { root = '', config = {}, signal 
   signal?.throwIfAborted();
   const action = args.action;
   if (!action) throw new WorkspaceError('INVALID_ARGUMENTS', '需要 action。');
+  // Without a selector or text the element lookup matches the first candidate,
+  // so a forgotten argument would silently click an arbitrary control (possibly
+  // a delete or submit link) and still report success. Validate before any
+  // browser start so a bad call costs nothing.
+  if ((action === 'click' || action === 'hover' || action === 'drag') && !args.selector && !String(args.text ?? '').trim()) {
+    throw new WorkspaceError('INVALID_ARGUMENTS', action + ' 需要 selector 或 text 指定目标元素（可先用 snapshot 的 elements 取得）。');
+  }
+  if (action === 'drag') {
+    const toX = Number(args.toX);
+    const toY = Number(args.toY);
+    if (!Number.isFinite(toX) || !Number.isFinite(toY)) throw new WorkspaceError('INVALID_ARGUMENTS', 'drag 需要 toX 和 toY（目标坐标，可先用 snapshot 的 elements 取得）。');
+    if (toX < 0 || toY < 0 || toX > VIEWPORT.width || toY > VIEWPORT.height) {
+      throw new WorkspaceError('INVALID_ARGUMENTS', '坐标 ' + toX + ',' + toY + ' 超出当前视口 ' + VIEWPORT.width + 'x' + VIEWPORT.height + '；请先滚动（action=scroll）或改用 selector/text 定位。');
+    }
+  }
   const key = typeof root === 'string' && root ? root : '(default)';
   if (action === 'close') {
     const launched = pendingSessions.get(key);
@@ -712,7 +907,10 @@ export async function runBrowseTool(args = {}, { root = '', config = {}, signal 
     // redirects and page-issued requests.
     const url = String(args.url ?? '').trim();
     if (!/^https?:\/\//i.test(url)) throw new WorkspaceError('INVALID_ARGUMENTS', 'open 需要 http(s) 网址。');
-    await assertPublicUrl(new URL(url), config?.webAllowPrivate === true);
+    let parsed;
+    try { parsed = new URL(url); }
+    catch { throw new WorkspaceError('INVALID_ARGUMENTS', 'open 的网址无法解析：' + clip(url, 200)); }
+    await assertPublicUrl(parsed, config?.webAllowPrivate === true);
     // An explicit close must be undoable by reopening the URL.
     closedRoots.delete(key);
   } else if (closedRoots.has(key)) {

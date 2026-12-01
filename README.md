@@ -14,9 +14,13 @@ On-demand skills. Bounded by default. Deeper when you ask.
 
 </div>
 
-![11 个按需技能、6 个默认工具入口、接入沙箱的 Shell、可选真实桌面操作、轻量上下文](docs/assets/hero.svg)
+![14 个按需技能、8 个默认工具入口、接入沙箱的 Shell、可选真实桌面操作、轻量上下文](docs/assets/hero.svg)
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的编码增强插件。**所有模型共享通用增强，DeepSeek V4 Pro 与 V4.1 Flash 1017 再获得专用工作策略；需要更深的工作方法时，可开启扩展模式，再选计划、审查或探索。** 内置 11 个按需技能、6 个默认工具入口（含联网搜索与真实后台浏览器）、可选的 Shell 工具（Windows 沙箱下自动使用插件内置 Bash；非受限时优先 Git Bash，也可选 WSL、PowerShell 7、cmd 或内置 Bash）、可选的 Windows 桌面工具（全局真实鼠标/键盘、窗口与全屏或指定窗口截图）、可关闭的增强思考，以及独立的 stdio MCP 服务。
+面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的编码增强插件。**所有模型共享通用增强，DeepSeek V4 Pro 与 V4.1 Flash 1017 再获得专用工作策略；需要更深的工作方法时，可开启扩展模式，再选计划、审查或探索。** 内置 14 个按需技能、8 个默认工具入口（含任务清单、只读 git、联网搜索与真实后台浏览器）、可选的 Shell 工具（Windows 沙箱下自动使用插件内置 Bash；非受限时优先 Git Bash，也可选 WSL、PowerShell 7、cmd 或内置 Bash）、可选的 Windows 桌面工具（全局真实鼠标/键盘、窗口与全屏或指定窗口截图）、可关闭的增强思考，以及独立的 stdio MCP 服务。
+
+**0.4.5 预览 1 修复 16 项 P0/P1 缺陷，并扩充技能与工具：** 工作区拒绝 NTFS 备用数据流（`note.pem::$DATA` 不再读出私钥），浏览器把 SSRF 守卫扩展到新窗口、子页面与 WebSocket，Shell 的重定向输出不再无上限缓冲、64 位移位与持久 fd 恢复正确；新增 `git-workflow`、`api-design`、`data-migration` 三个按需技能并重写 `refactor` 与 `shell-safety`，新增 `strong_task`（会话内任务清单）与只读的 `strong_git`；常驻估算从 1,515 降到 **1,462 tokens**（入口从 6 增至 8）。
+
+**0.4.5-preview.1 验证：** 523 项自动测试、`node scripts/check.mjs` 与 `node scripts/build-ui.mjs --check` 通过；浏览器的私网拦截与放行用真实 Edge 端到端验证，未调用模型。详见[0.4.5-preview.1 发行说明](docs/releases/0.4.5-preview.1.md)。
 
 **0.4.4-1130 补丁版修复一批静默失败：** Shell 的灾难性回溯正则可绕过 5 秒截止（40 字符卡 43 秒、48 字符卡 159 秒），输出截断会把失败命令的退出码改写成 0，`strong_browse` 关闭后无法重开，`open` 把 `?source=`/`?ref=` 当追踪参数而串页，工作区多行查询静默 0 命中；同时修正正文裸 `<` 丢字、`<base href>` 相对链接、非 web 协议重定向、Windows GBK 错误乱码与 MCP 大图静默丢弃。工具面、配置字段与默认入口数不变，升级不需要迁移 profile。
 
@@ -143,7 +147,7 @@ github:wemebabo57-a11y/dsh-mcp-strong-and-skills#main
 | 思考等级 | 均衡 | 深度模式增加一次有上限的反例检查，避免无限自审；不改变模型自身的 reasoning effort |
 | 澄清频率 | 多问一些 | 缺少会影响实现的关键信息时，合并询问 1–3 个问题；简单任务继续执行 |
 | 模型策略 | 自动 | 识别 DeepSeek API 别名及明确支持的版本名称使用专用策略；其他模型使用完整通用增强 |
-| 工具集 | 扩展 | 默认 6 个入口；精简模式只保留 `strong_skill` 与 `strong_context`；Shell 与桌面工具各自另计，扩展模式不会改变工具集 |
+| 工具集 | 扩展 | 默认 8 个入口；精简模式只保留 `strong_skill` 与 `strong_context`；Shell 与桌面工具各自另计，扩展模式不会改变工具集 |
 | 联网工具 | 开启 | 扩展模式下注册 `strong_web`：先返回 JSON 搜索结果，再按 `id` 或网址读正文；不启动浏览器 |
 | 浏览器工具 | 自动 | `auto` 只给视觉模型注册 `strong_browse` 并返回截图；`on` 强制开启；`off` 关闭。使用本机 Chrome、Edge、Brave 或 Chromium |
 | 允许访问内网 | 关闭 | 允许 `strong_web` 访问 localhost、内网、链路本地与云元数据地址；默认关闭以降低 SSRF 风险，仅在确需读取本地或内网页时开启 |
@@ -180,7 +184,7 @@ github:wemebabo57-a11y/dsh-mcp-strong-and-skills#main
 
 ## 能力一览
 
-### 11 个按需技能
+### 14 个按需技能
 
 | 技能 | 帮助模型完成什么 |
 | --- | --- |
@@ -192,6 +196,9 @@ github:wemebabo57-a11y/dsh-mcp-strong-and-skills#main
 | `security-review` | 按任务需要检查输入、权限与数据边界 |
 | `performance` | 测量瓶颈，以前后证据评估优化 |
 | `research` | 查阅官方文档，核对版本与技术适配 |
+| `git-workflow` | 拆分可审查的提交，保护共享历史，把版本号、CHANGELOG 与 tag 一起发布 |
+| `api-design` | 先定契约与错误语义，再实现向后兼容的演进 |
+| `data-migration` | 用 expand-and-contract 分步迁移数据，保留回填、双读与回滚路径 |
 | `browser-automation` | 打开真实页面、查看截图与元素坐标、用鼠标和键盘操作并验证结果 |
 | `shell-safety` | 选择 Shell 后端，处理超时、引号、路径与沙箱边界 |
 | `desktop-automation` | 默认把真实桌面测试交给用户；定位窗口与坐标后安全地执行全局鼠标、键盘和截图操作 |
@@ -200,9 +207,9 @@ github:wemebabo57-a11y/dsh-mcp-strong-and-skills#main
 
 前端技能优先尊重用户要求与现有品牌。新界面默认避免深蓝底、蓝紫渐变、无意义光晕和重复的大标题卡片，鼓励根据内容选择视觉方向。这些是指令与启发式建议，不能保证模型每次都遵守。
 
-### 6 个默认工具入口 + 可选 Shell / 桌面工具
+### 8 个默认工具入口 + 可选 Shell / 桌面工具
 
-默认工具面为 6 个。显式开启「Shell 工具」或「桌面工具」时，各自追加一个入口：只开 Shell 为 7 个，只开桌面为 7 个，两者都开为 8 个；精简工具集下仍是 2 个默认入口。开启 Shell 后它是 AI 的默认 shell 路径，开启桌面后模型可直接操作本机桌面。
+默认工具面为 8 个。显式开启「Shell 工具」或「桌面工具」时，各自追加一个入口：只开 Shell 为 9 个，只开桌面为 9 个，两者都开为 10 个；精简工具集下仍是 2 个默认入口。开启 Shell 后它是 AI 的默认 shell 路径，开启桌面后模型可直接操作本机桌面。
 
 | 工具 | 调用方式 | 返回内容 |
 | --- | --- | --- |
@@ -217,6 +224,8 @@ github:wemebabo57-a11y/dsh-mcp-strong-and-skills#main
 | ↳ | `action: "imports"` | 有界的静态 JS/TS 导入图与外部包摘要 |
 | ↳ | `action: "diagnostics"` + `text` | 解析构建/检查报错，并补充安全可读的源码位置 |
 | `strong_review` | 可选 `path` | 实际 diff 的风险位置、相关测试与已有检查建议 |
+| `strong_task` | `action: "set"` / `"list"` / `"clear"` | 覆盖、查看或清空本会话的任务清单（最多 50 条，按会话隔离，仅内存） |
+| `strong_git` | `status` / `diff` / `log` / `show` / `blame` | 只读 git 输出；不提供 add/commit/stash，写操作仍由宿主工具完成 |
 | `strong_web` | `action: "search"` | JSON 结果列表：稳定 `id`、标题、网址、域名与摘要 |
 | ↳ | `action: "open"` + 结果 `id` 或 `target` 网址 | 页面标题、描述、正文片段与前 40 条链接 |
 | `strong_browse` | `action: "open"` | 在真实无头浏览器中打开页面，返回标题、网址与正文 |
@@ -231,7 +240,7 @@ github:wemebabo57-a11y/dsh-mcp-strong-and-skills#main
 | ↳ | `launch` + `path` / `args`；`wait` | 启动本机程序；`wait` 等待指定毫秒。桌面工具仅在 Windows 可用 |
 | `strong_shell` | `command` + 可选 `cwd` / `timeoutMs` | 执行非交互式 shell 命令，返回退出码、stdout/stderr、耗时与超时/截断状态（仅在开启时可用） |
 
-`strong_web` 只访问 http(s) 地址，单页最多 2 MB、15 秒超时，只提取 HTML/XML/文本，不执行页面脚本，也不处理登录与下载；需要 JavaScript 渲染后的页面时改用 `strong_browse`。两者默认都拒绝 loopback、私网与云元数据地址；只有显式开启 `webAllowPrivate` 才放行。`strong_browse` 在发起导航和每个页面请求前复检地址，并用临时用户目录启动本机浏览器，不继承日常浏览器的登录状态与扩展，空闲 3 分钟自动关闭。
+`strong_web` 只访问 http(s) 地址，单页最多 2 MB、15 秒超时，只提取 HTML/XML/文本，不执行页面脚本，也不处理登录与下载；需要 JavaScript 渲染后的页面时改用 `strong_browse`。两者默认都拒绝 loopback、私网与云元数据地址；只有显式开启 `webAllowPrivate` 才放行。`strong_browse` 在发起导航、每个页面请求（含新窗口、子页面与 WebSocket 连接）前复检地址，并用临时用户目录启动本机浏览器，不继承日常浏览器的登录状态与扩展，空闲 3 分钟自动关闭。
 
 `strong_desktop` 是独立的 Windows 桌面工具，默认关闭，且只在扩展工具集中注册。开启后它通过常驻 PowerShell 主机调用 Win32 `SendInput` 与 `SetCursorPos`，发送全局真实鼠标/键盘事件，枚举并前置、最小化、最大化、还原或关闭窗口，读取全屏或指定窗口的 JPEG 截图。仅当 `target` 和 `hwnd` 均省略时才截全屏；指定窗口找不到或捕获失败直接报错。点击坐标是物理像素，使用截图像素位置加返回的 `x`/`y` 原点（可为负）；输入进入当前前台窗口，可能点击、输入或关闭用户正在使用的软件，不可逆操作应先确认。它不经过浏览器隔离，也不受 `webAllowPrivate` 约束；截图像素与窗口标题属于外部不可信数据。真实桌面测试默认交给用户：AI 只审查代码并给出可复现步骤，不操作键鼠。仅在用户明确要求 AI 代测，或说明要睡觉、离开或无人值守时，AI 才代测；默认等用户确认验收再发布。用户明确要求发布时，注明未验证项，发布指示不等于授权代测。
 
@@ -262,7 +271,7 @@ node bin/strong.mjs config --mode mcp --root /absolute/path/to/your-project > st
 dsh --profile web --patch /absolute/path/to/strong.mcp.patch.yml
 ```
 
-官方桥给工具添加 `mcp__strong__` 前缀，例如 `mcp__strong__strong_code`。默认扩展模式提供 6 个工具；传入 `--shell on` 或 `--desktop on` 后各自为 7 个，两者同时开启为 8 个；也可用 `--web off`、`--browse off` 减去联网与浏览器入口。详见 [DSH MCP 桥文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)。
+官方桥给工具添加 `mcp__strong__` 前缀，例如 `mcp__strong__strong_code`。默认扩展模式提供 8 个工具；传入 `--shell on` 或 `--desktop on` 后各自为 9 个，两者同时开启为 10 个；也可用 `--web off`、`--browse off` 减去联网与浏览器入口。详见 [DSH MCP 桥文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)。
 
 **其他 MCP 客户端：** 参考[完整配置示例](examples/mcp-client.json)，将以下路径替换为本机绝对路径：
 
@@ -310,7 +319,7 @@ node bin/strong.mjs serve --root /absolute/path/to/project --desktop on
 
 ## 上下文预算
 
-默认扩展工具与均衡增强约 **1,515 tokens**（6 个入口；0.4.4 补丁线为 style 检查补回两个品牌参数，增加约 48）；切换为精简工具并关闭增强思考约 **573 tokens**（2 个入口）。所有普通模式都**不预载技能正文**，不会后台调用模型或运行隐藏的多轮评审；联网与浏览器工具只在被调用时访问网络。数字为字符启发式估算，不是 DeepSeek tokenizer 或账单测量，也未计入宿主上下文与 MCP 包装，可自行复算：
+默认扩展工具与均衡增强约 **1,462 tokens**（8 个入口；比 0.4.4-1130 的 1,515 更低，新增的两个工具靠压缩既有描述抵消）；切换为精简工具并关闭增强思考约 **502 tokens**（2 个入口）。所有普通模式都**不预载技能正文**，不会后台调用模型或运行隐藏的多轮评审；联网与浏览器工具只在被调用时访问网络。数字为字符启发式估算，不是 DeepSeek tokenizer 或账单测量，也未计入宿主上下文与 MCP 包装，可自行复算：
 
 ```sh
 node bin/strong.mjs budget
@@ -319,7 +328,7 @@ node bin/strong.mjs budget --claude-mode on
 node bin/strong.mjs budget --expand on --plan on --review-mode on --explore on
 ```
 
-在默认配置上，Claude 模式约 **1,640 tokens**；扩展模式三个子模式全开约 **1,808**。Shell 约 **1,872**，桌面约 **2,072**，两者同时开启约 **2,429**。关闭增强思考的精简工具集加 Shell 约 **929**，只加计划模式约 **661**。Flash 专用策略约 **1,569**，Pro 约 **1,568**。CLI `budget` 报告实际生效的工作模式，以及 `maxResultChars`、`maxFiles`、`maxFileBytes`、`maxSkillLoads` 上限。
+在默认配置上，Claude 模式约 **1,587 tokens**；扩展模式三个子模式全开约 **1,756**。Shell 约 **1,764**，桌面约 **2,019**，两者同时开启约 **2,338**。关闭增强思考的精简工具集加 Shell 约 **820**，只加计划模式约 **591**。Flash 专用策略约 **1,516**，Pro 约 **1,515**。CLI `budget` 报告实际生效的工作模式，以及 `maxResultChars`、`maxFiles`、`maxFileBytes`、`maxSkillLoads` 上限。
 
 | Profile（普通模式） | 单次结果字符上限 | 最多扫描文件 | 每次最多加载技能 |
 | --- | ---: | ---: | ---: |
