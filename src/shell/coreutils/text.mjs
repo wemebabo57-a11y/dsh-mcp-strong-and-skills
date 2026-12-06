@@ -53,7 +53,7 @@ function finish(code, out, err) {
 
 /** Read one operand; '-' means stdin. Throws ShellError. */
 function readOperand(ctx, path) {
-  if (path === '-') return ctx.stdin ?? '';
+  if (path === '-') return ctx.takeStdin ? ctx.takeStdin() : (ctx.stdin ?? '');
   return ctx.fs.readText(path, ctx.cwd);
 }
 

@@ -89,12 +89,14 @@ export const BASE_TOOLS = Object.freeze([
 export const TOOLS = Object.freeze([...BASE_TOOLS, ...EXTRA_TOOLS, ...WORK_TOOLS, WEB_TOOL, BROWSE_TOOL]);
 export const ALL_TOOLS = Object.freeze([...TOOLS, SHELL_TOOL, DESKTOP_TOOL]);
 
-export function toolsForConfig(options = {}) {
+export function toolsForConfig(options = {}, context = {}) {
   const config = configFor(options);
   if (config.toolSet !== 'expanded') return config.shellTool ? [...BASE_TOOLS, SHELL_TOOL] : BASE_TOOLS;
   const tools = [...BASE_TOOLS, ...EXTRA_TOOLS, ...WORK_TOOLS];
   if (config.webTool) tools.push(WEB_TOOL);
-  if (config.browseTool !== 'off') tools.push(BROWSE_TOOL);
+  // Auto keeps the browser off text-only hosts; on registers it unconditionally.
+  const browseEnabled = config.browseTool === 'on' || (config.browseTool !== 'off' && context.browseAvailable !== false);
+  if (browseEnabled) tools.push(BROWSE_TOOL);
   if (config.shellTool) tools.push(SHELL_TOOL);
   if (config.desktopTool) tools.push(DESKTOP_TOOL);
   return tools;
@@ -108,7 +110,7 @@ export function buildPolicy(options = {}, context = {}) {
   if (config.toolSet === 'expanded') {
     hints.push('代码用 strong_code/strong_review');
     if (config.webTool) hints.push('联网用 strong_web');
-    if (config.browseTool !== 'off' && context.browseAvailable !== false) hints.push('真实网页用 strong_browse：操作后 view 验证');
+    if (config.browseTool === 'on' || (config.browseTool !== 'off' && context.browseAvailable !== false)) hints.push('真实网页用 strong_browse：操作后 view 验证');
     if (config.desktopTool) hints.push(`strong_desktop：${DESKTOP_POLICY}`);
   }
   const toolHint = hints.length ? `${hints.join('；')}。线索须验证。` : '';

@@ -38,7 +38,8 @@ async function imageContent(value) {
 
 export function startMcp({ root, config = {}, input = process.stdin, output = process.stdout }) {
   const engine = new StrongEngine(root, config);
-  const tools = toolsForConfig(engine.config);
+  const browseAvailable = engine.config.browseTool === 'on';
+  const tools = toolsForConfig(engine.config, { browseAvailable });
   const remoteKnowledge = librariesForRoot(parseKnowledgeConfig(engine.config.knowledgeConfig), engine.workspace.root).some(library => library.kind === 'github');
   const active = new Map();
   let state = 'new';
@@ -62,7 +63,7 @@ export function startMcp({ root, config = {}, input = process.stdin, output = pr
       }
       state = 'initializing';
       return { protocolVersion: PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0],
-        capabilities: { tools: {}, resources: {} }, serverInfo: { name: packageInfo.name, version: packageInfo.version }, instructions: buildPolicy(engine.config, { root: engine.workspace.root, shellSandboxed: false }) };
+        capabilities: { tools: {}, resources: {} }, serverInfo: { name: packageInfo.name, version: packageInfo.version }, instructions: buildPolicy(engine.config, { root: engine.workspace.root, shellSandboxed: false, browseAvailable }) };
     }
     if (state !== 'ready') throw Object.assign(new Error('Send initialize and notifications/initialized first'), { rpcCode: -32002 });
     if (params !== undefined && (!params || typeof params !== 'object' || Array.isArray(params))) throw Object.assign(new Error('Parameters must be an object'), { rpcCode: -32602 });

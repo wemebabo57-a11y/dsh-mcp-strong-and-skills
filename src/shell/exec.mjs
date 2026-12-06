@@ -132,6 +132,8 @@ export function createScope(options) {
     // Descriptors opened by `exec N>file`. Kept on the scope (not on a single
     // command) so later commands in the same script can still write to them.
     fds: new Map(),
+    // `exec N<file` keeps read cursors here; duplicated fds share the cursor.
+    inputFds: new Map(),
     lastStatus: 0,
     lastBgPid: 0,
     pid: 4242,
@@ -297,6 +299,18 @@ class FileSink {
     this.opened = false;
     this.truncated = false;
     this.error = null;
+    this.writeThrough = false;
+  }
+  open() {
+    if (this.opened || this.error) return;
+    try {
+      // Bash creates (and, for `>`, truncates) the target as soon as the
+      // redirecting exec runs, even before anything is written to it.
+      this.fs.writeText(this.file, this.cwd, '', { append: this.append });
+      this.opened = true;
+    } catch (error) {
+      this.error = error;
+    }
   }
   drain() {
     if (!this.chunks.length) return;
@@ -319,7 +333,10 @@ class FileSink {
     this.written += value.length;
     this.chunks.push(value);
     this.buffered += value.length;
-    if (this.buffered >= FILE_SINK_FLUSH) this.drain();
+    // Persistent fds stay visible to later commands, so they cannot sit in the
+    // 64 KiB buffer while a `cat` or `read` looks at the file.
+    if (this.writeThrough) this.drain();
+    else if (this.buffered >= FILE_SINK_FLUSH) this.drain();
   }
   close() {
     if (this.closed) return;
@@ -337,6 +354,17 @@ class FileSink {
 
 function devNullSink() {
   return { write() {}, close() {} };
+}
+
+/** Consume the remaining text of an input descriptor and advance its shared cursor. */
+function consumeInput(io) {
+  const input = io && io.input;
+  if (input && typeof input.text === 'string' && typeof input.pos === 'number') {
+    const rest = input.text.slice(input.pos);
+    input.pos = input.text.length;
+    return rest;
+  }
+  return io && typeof io.stdinText === 'string' ? io.stdinText : '';
 }
 
 export function createIo(scope, outSink, errSink, stdinText, inputSource) {
@@ -583,6 +611,9 @@ export function createShell(options) {
     cwd: targetScope.cwd,
     env: exportEnv(targetScope),
     stdin: targetIo.input ? targetIo.input.text.slice(targetIo.input.pos) : targetIo.stdinText,
+    // Commands that consume stdin advance the shared descriptor cursor, so a
+    // second `cat <&3` sees EOF instead of replaying the file.
+    takeStdin() { return consumeInput(targetIo); },
     out(target) { targetIo.write(target); },
     err(target) { targetIo.error(target); },
     check() { targetIo.check(); },
@@ -598,15 +629,22 @@ export function createShell(options) {
 }
 
 async function applyRedirections(redirs, scope, io) {
-  const channels = { 0: { kind: 'text', text: io.stdinText, source: io.input }, 1: io.outSink, 2: io.errSink };
-  // File descriptors opened by `exec N>file` live in the scope, so a later
-  // `echo hi >&N` still finds them.
-  for (const [fd, sink] of scope.fds || []) channels[fd] = sink;
   const originalOut = io.outSink;
   const originalErr = io.errSink;
+  const channels = { 0: { kind: 'text', text: io.stdinText, source: io.input }, 1: io.outSink, 2: io.errSink };
+  // File descriptors opened by `exec N>file` live in the scope, so a later
+  // `echo hi >&N` still finds them. Input descriptors keep a shared cursor.
+  for (const [fd, sink] of scope.fds || []) channels[fd] = sink;
+  for (const [fd, channel] of scope.inputFds || []) channels[fd] = channel;
+  if (scope.fds && scope.fds.has(1)) io.outSink = scope.fds.get(1);
+  if (scope.fds && scope.fds.has(2)) io.errSink = scope.fds.get(2);
   const closers = [];
   const fdTable = new Map();
   const closedFds = new Set();
+  const inputTable = new Map();
+  const closedInputFds = new Set();
+  const dupOut = new Map();
+  const dupIn = new Map();
   let failed = false;
   for (const redir of redirs || []) {
     const op = redir.op;
@@ -620,24 +658,53 @@ async function applyRedirections(redirs, scope, io) {
       const quoted = !!(redir.here && redir.here.quoted) || !!redir.quoted;
       if (!quoted && op === '<<') text = await expandHereDoc(text, scope);
       if (op === '<<<') text = text + '\n';
-      channels[0] = { kind: 'text', text, source: { text, pos: 0 } };
+      const target = fd === null ? 0 : fd;
+      const channel = { kind: 'text', text, source: { text, pos: 0 } };
+      channels[target] = channel;
+      inputTable.set(target, channel);
       continue;
     }
     if (op === '>&' || op === '<&') {
       const target = String(await expand.expandSingle(redir.target, scope)).trim();
-      const source = fd === null ? 1 : fd;
+      const source = fd === null ? (op === '<&' ? 0 : 1) : fd;
       if (target === '-') {
+        if (op === '<&') {
+          if (scope.inputFds && scope.inputFds.has(source)) closedInputFds.add(source);
+          continue;
+        }
         if (channels[source] && channels[source].close && scope.fds && scope.fds.has(source)) closedFds.add(source);
         continue;
       }
-      const want = Number(target);
-      if (Number.isFinite(want)) {
-        channels[source] = channels[want] || channels[source];
-        if (source === 1) io.outSink = channels[1];
-        if (source === 2) io.errSink = channels[2];
+      if (/^\d+$/.test(target)) {
+        const want = Number(target);
+        const wanted = channels[want];
+        if (op === '<&') {
+          // Bash reports a bad descriptor instead of silently reading empty stdin.
+          if (!wanted || wanted.kind !== 'text') {
+            io.error(want + ': Bad file descriptor\n');
+            failed = true;
+            break;
+          }
+          channels[source] = wanted;
+          if (source !== 0) dupIn.set(source, wanted);
+          continue;
+        }
+        if (!wanted) {
+          io.error(want + ': Bad file descriptor\n');
+          failed = true;
+          break;
+        }
+        channels[source] = wanted;
+        if (source === 1) io.outSink = wanted;
+        if (source === 2) io.errSink = wanted;
+        if (source !== 1 && source !== 2) dupOut.set(source, wanted);
         continue;
       }
-      if (op === '<&' && target === '0') { continue; }
+      if (op === '<&') {
+        io.error(target + ': ambiguous redirect\n');
+        failed = true;
+        break;
+      }
       const sink = new FileSink(scope.fs, target, false, scope.cwd);
       channels[source] = sink;
       if (source === 1) io.outSink = sink;
@@ -660,7 +727,10 @@ async function applyRedirections(redirs, scope, io) {
     if (op === '<' || op === '<>') {
       let text = '';
       try { text = scope.fs.readText(file, scope.cwd); } catch (error) { throw error; }
-      channels[0] = { kind: 'text', text, source: { text, pos: 0 } };
+      const target = fd === null ? 0 : fd;
+      const channel = { kind: 'text', text, source: { text, pos: 0 } };
+      channels[target] = channel;
+      inputTable.set(target, channel);
       continue;
     }
     if (op === '>' || op === '>|') {
@@ -701,6 +771,10 @@ async function applyRedirections(redirs, scope, io) {
     closers,
     fdTable,
     closedFds,
+    inputTable,
+    closedInputFds,
+    dupOut,
+    dupIn,
     failed,
     close() {
       io.outSink = originalOut;
@@ -1126,7 +1200,8 @@ async function execBuiltinOrFunction(argv, scope, io, assigns) {
       scope,
       cwd: scope.cwd,
       env: exportEnv(scope),
-      stdin: io.stdinText,
+      stdin: io.input ? io.input.text.slice(io.input.pos) : io.stdinText,
+      takeStdin() { return consumeInput(io); },
       out(text) { io.write(text); },
       err(text) { io.error(text); },
       check() { io.check(); },
@@ -1311,21 +1386,37 @@ async function execSimple(node, scope, io) {
     return 1;
   }
   const redirectOnlyExec = argv.length === 1 && argv[0] === 'exec'
-    && (redirection.closers.length > 0 || redirection.closedFds.size > 0);
+    && (redirection.closers.length > 0 || redirection.closedFds.size > 0
+      || redirection.inputTable.size > 0 || redirection.closedInputFds.size > 0
+      || redirection.dupOut.size > 0 || redirection.dupIn.size > 0);
   let persistentExec = false;
+  let persistError = null;
   if (redirectOnlyExec) {
     persistentExec = true;
     for (const fd of redirection.closedFds || []) {
       const sink = scope.fds.get(fd);
       scope.fds.delete(fd);
-      if (sink) { try { sink.close(); } catch { /* already flushed */ } }
+      if (sink && typeof sink.close === 'function') { try { sink.close(); } catch { /* already flushed */ } }
     }
+    for (const fd of redirection.closedInputFds || []) scope.inputFds.delete(fd);
     for (const [fd, sink] of redirection.fdTable || []) {
       const previous = scope.fds.get(fd);
-      if (previous && previous !== sink) { try { previous.close(); } catch { /* already flushed */ } }
+      if (previous && previous !== sink && typeof previous.close === 'function') { try { previous.close(); } catch { /* already flushed */ } }
+      // Open eagerly: `exec 3>f` must create/truncate f before the next command runs.
+      if (typeof sink.open === 'function') sink.open();
+      if (sink.error) {
+        persistError = persistError || sink.error;
+        scope.fds.delete(fd);
+        continue;
+      }
+      sink.writeThrough = true;
       scope.fds.set(fd, sink);
     }
-    scope.persistentSinks = [...new Set(scope.fds.values())];
+    for (const [fd, channel] of redirection.dupOut || []) scope.fds.set(fd, channel);
+    for (const [fd, channel] of redirection.inputTable || []) scope.inputFds.set(fd, channel);
+    for (const [fd, channel] of redirection.dupIn || []) scope.inputFds.set(fd, channel);
+    scope.persistentSinks = [...new Set(scope.fds.values())].filter(sink => sink && typeof sink.close === 'function');
+    if (persistError) io.error((persistError.message || String(persistError)) + '\n');
   }
   const stdinChannel = redirection.channels[0];
   const commandIo = createIo(
@@ -1360,6 +1451,7 @@ async function execSimple(node, scope, io) {
     if (!isAssignmentPersisting(scope, argv)) restore();
     if (!persistentExec) redirection.close();
   }
+  if (persistError && status === 0) status = 1;
   return status;
 }
 
@@ -1546,6 +1638,7 @@ export async function runScript(options) {
     }
   }
   for (const sink of scope.persistentSinks || []) {
+    if (!sink || typeof sink.close !== 'function') continue;
     try { sink.close(); } catch (error) { shell.mainErr.write((error && error.message ? error.message : String(error)) + '\n'); }
   }
   return {

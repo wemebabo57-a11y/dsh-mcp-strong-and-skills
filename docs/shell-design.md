@@ -150,9 +150,15 @@ The interpreter is implemented by these modules, all synchronous except `exec.mj
     src/shell/fs.mjs          virtual filesystem over the project root with symlink-escape checks
     src/shell/coreutils/      48 commands in registry.mjs (text, filter, sort, sed, awk, fs, misc)
 
-Fidelity is checked by `node scripts/parity-shell.mjs`, which runs 172 scripts through both this
-interpreter and Git Bash 5.2.37 and compares stdout and exit status. Current result: 172/172.
-`node --test` covers the interpreter and every coreutil module (441 tests at the time of writing).
+Fidelity is checked by `node scripts/parity-shell.mjs`, which runs 180 scripts through both this
+interpreter and Git Bash 5.2.37 and compares stdout and exit status. Current result: 180/180; the
+script exits non-zero on any mismatch; run `npm run parity` as part of the release procedure.
+`node --test` covers the interpreter and every coreutil module (526 tests at the time of writing).
+
+Persistent descriptors created by a bare `exec N>file` or `exec N<file` live on the shell scope:
+output targets are created or truncated eagerly and flushed on each write, duplicated input
+descriptors share a read cursor, and referencing an unopened descriptor prints
+`N: Bad file descriptor` and fails the command.
 
 In 0.4.4, `find -exec ... {} \;` evaluates the command for each matching path and
 `find -exec ... {} +` batches paths as separate arguments. With sandbox enforcement,

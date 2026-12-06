@@ -27,13 +27,13 @@ export const WORK_TOOLS = Object.freeze([
   },
   {
     name: 'strong_git',
-    description: '只读 git：status/diff/log/show/blame。',
+    description: '只读 git：status/diff/log/show/blame（show 的 path 是提交，默认 HEAD）。',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: [...READ_ACTIONS] },
         path: { type: 'string', maxLength: 1000 },
-        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Only applies to log.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -104,20 +104,30 @@ function safePath(value, { required = false } = {}) {
   }
   if (/[\u0000]/.test(value)) throw invalid('path must not contain a NUL byte.');
   if (value.startsWith('-')) throw invalid('path must not start with "-"; pass a workspace-relative path.');
-  if (value.includes('..')) throw invalid('path must not contain "..".');
+  if (value.split(/[\\/]+/).some(segment => segment === '..')) throw invalid('path must not contain ".." segments.');
   if (/^[a-zA-Z]:|^[\\/]/.test(value)) throw invalid('path must be relative to the workspace root.');
+  return value;
+}
+
+function safeRev(value) {
+  if (value === undefined || value === '') return 'HEAD';
+  if (typeof value !== 'string' || /[\u0000\r\n]/.test(value)) throw invalid('path must be a single-line commit-ish.');
+  if (value.startsWith('-')) throw invalid('path must not start with "-".');
+  if (value.includes('..')) throw invalid('path must not contain "..".');
+  if (/^[a-zA-Z]:|^[\\/]/.test(value)) throw invalid('path must be a commit-ish, not a filesystem path.');
   return value;
 }
 
 function gitArgs(action, args) {
   if (!READ_ACTIONS.has(action)) throw invalid('Unsupported git action: ' + action);
-  const file = safePath(args.path);
+  const file = action === 'show' ? null : safePath(args.path);
   const limit = args.limit ?? 20;
   switch (action) {
     case 'status': return ['status', '--short', '--branch'];
     case 'diff': return ['diff', '--no-color', ...(file ? ['--', file] : [])];
     case 'log': return ['log', '--oneline', '-n', String(limit), ...(file ? ['--', file] : [])];
-    case 'show': return ['show', '--stat', '--no-color', file ?? 'HEAD'];
+    // show's path argument is a commit-ish, never a file filter.
+    case 'show': return ['show', '--stat', '--no-color', safeRev(args.path)];
     default: return ['blame', '--no-color', '--', safePath(args.path, { required: true })];
   }
 }

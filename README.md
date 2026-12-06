@@ -18,9 +18,9 @@ On-demand skills. Bounded by default. Deeper when you ask.
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的编码增强插件。**所有模型共享通用增强，DeepSeek V4 Pro 与 V4.1 Flash 1017 再获得专用工作策略；需要更深的工作方法时，可开启扩展模式，再选计划、审查或探索。** 内置 14 个按需技能、8 个默认工具入口（含任务清单、只读 git、联网搜索与真实后台浏览器）、可选的 Shell 工具（Windows 沙箱下自动使用插件内置 Bash；非受限时优先 Git Bash，也可选 WSL、PowerShell 7、cmd 或内置 Bash）、可选的 Windows 桌面工具（全局真实鼠标/键盘、窗口与全屏或指定窗口截图）、可关闭的增强思考，以及独立的 stdio MCP 服务。
 
-**0.4.5 预览 1 修复 16 项 P0/P1 缺陷，并扩充技能与工具：** 工作区拒绝 NTFS 备用数据流（`note.pem::$DATA` 不再读出私钥），浏览器把 SSRF 守卫扩展到新窗口、子页面与 WebSocket，Shell 的重定向输出不再无上限缓冲、64 位移位与持久 fd 恢复正确；新增 `git-workflow`、`api-design`、`data-migration` 三个按需技能并重写 `refactor` 与 `shell-safety`，新增 `strong_task`（会话内任务清单）与只读的 `strong_git`；常驻估算从 1,515 降到 **1,462 tokens**（入口从 6 增至 8）。
+**0.4.5 正式版收口描述符语义与参数边界：** `exec 3>f` 现在立即创建或截断目标，同一脚本里后续写入对 `cat`、`read` 可见；`exec 3<f` 的多次读取共享游标，引用未打开的描述符会明确报 `N: Bad file descriptor` 并非零退出。预览版的 16 项 P0/P1 修复、3 个新技能与 `strong_task`/`strong_git` 一并进入正式版；`strong_web` 的 `limit`/`maxChars`、`strong_git` 的 `..` 路径与 `show` 提交参数补齐边界，浏览器工具在 `auto` 且不可用时不再注册。常驻估算 **1,493 tokens**（8 个入口；比 0.4.4-1130 的 1,515 更低）。
 
-**0.4.5-preview.1 验证：** 523 项自动测试、`node scripts/check.mjs` 与 `node scripts/build-ui.mjs --check` 通过；浏览器的私网拦截与放行用真实 Edge 端到端验证，未调用模型。详见[0.4.5-preview.1 发行说明](docs/releases/0.4.5-preview.1.md)。
+**0.4.5 验证：** 526 项自动测试、`node scripts/check.mjs`、`node scripts/build-ui.mjs --check` 与 180/180 Shell 差分通过；浏览器的私网拦截与放行沿用预览版的真实 Edge 验证，本次未重跑，未调用模型，未做真实键鼠验收。详见[0.4.5 发行说明](docs/releases/0.4.5.md)。
 
 **0.4.4-1130 补丁版修复一批静默失败：** Shell 的灾难性回溯正则可绕过 5 秒截止（40 字符卡 43 秒、48 字符卡 159 秒），输出截断会把失败命令的退出码改写成 0，`strong_browse` 关闭后无法重开，`open` 把 `?source=`/`?ref=` 当追踪参数而串页，工作区多行查询静默 0 命中；同时修正正文裸 `<` 丢字、`<base href>` 相对链接、非 web 协议重定向、Windows GBK 错误乱码与 MCP 大图静默丢弃。工具面、配置字段与默认入口数不变，升级不需要迁移 profile。
 
@@ -319,7 +319,7 @@ node bin/strong.mjs serve --root /absolute/path/to/project --desktop on
 
 ## 上下文预算
 
-默认扩展工具与均衡增强约 **1,462 tokens**（8 个入口；比 0.4.4-1130 的 1,515 更低，新增的两个工具靠压缩既有描述抵消）；切换为精简工具并关闭增强思考约 **502 tokens**（2 个入口）。所有普通模式都**不预载技能正文**，不会后台调用模型或运行隐藏的多轮评审；联网与浏览器工具只在被调用时访问网络。数字为字符启发式估算，不是 DeepSeek tokenizer 或账单测量，也未计入宿主上下文与 MCP 包装，可自行复算：
+默认扩展工具与均衡增强约 **1,493 tokens**（8 个入口；比 0.4.4-1130 的 1,515 更低，新增的两个工具靠压缩既有描述抵消，显式参数边界使估算增加 31）；切换为精简工具并关闭增强思考约 **502 tokens**（2 个入口）。所有普通模式都**不预载技能正文**，不会后台调用模型或运行隐藏的多轮评审；联网与浏览器工具只在被调用时访问网络。数字为字符启发式估算，不是 DeepSeek tokenizer 或账单测量，也未计入宿主上下文与 MCP 包装，可自行复算：
 
 ```sh
 node bin/strong.mjs budget
@@ -328,7 +328,7 @@ node bin/strong.mjs budget --claude-mode on
 node bin/strong.mjs budget --expand on --plan on --review-mode on --explore on
 ```
 
-在默认配置上，Claude 模式约 **1,587 tokens**；扩展模式三个子模式全开约 **1,756**。Shell 约 **1,764**，桌面约 **2,019**，两者同时开启约 **2,338**。关闭增强思考的精简工具集加 Shell 约 **820**，只加计划模式约 **591**。Flash 专用策略约 **1,516**，Pro 约 **1,515**。CLI `budget` 报告实际生效的工作模式，以及 `maxResultChars`、`maxFiles`、`maxFileBytes`、`maxSkillLoads` 上限。
+在默认配置上，Claude 模式约 **1,618 tokens**；扩展模式三个子模式全开约 **1,787**。Shell 约 **1,811**，桌面约 **2,050**，两者同时开启约 **2,368**。关闭增强思考的精简工具集加 Shell 约 **820**，只加计划模式约 **591**。Flash 专用策略约 **1,547**，Pro 约 **1,546**。CLI `budget` 报告实际生效的工作模式，以及 `maxResultChars`、`maxFiles`、`maxFileBytes`、`maxSkillLoads` 上限。
 
 | Profile（普通模式） | 单次结果字符上限 | 最多扫描文件 | 每次最多加载技能 |
 | --- | ---: | ---: | ---: |

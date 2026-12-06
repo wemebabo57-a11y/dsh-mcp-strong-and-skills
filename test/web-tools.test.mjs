@@ -101,6 +101,8 @@ test('strong_web takes Bing results when DuckDuckGo fails and clamps maxChars', 
     const opened = await runWebTool({ action: 'open', target: 'https://bing.example/one', maxChars: 10 });
     assert.ok(opened.text.length <= 500);
     assert.equal(typeof opened.truncated, 'boolean');
+    const clamped = await runWebTool({ action: 'search', query: 'clamp', limit: -5 });
+    assert.equal(clamped.results.length, 1, 'a negative limit must clamp to one instead of slicing from the end');
   });
 });
 
@@ -119,7 +121,10 @@ test('strong_web schema stays small and complete', () => {
   assert.deepEqual(WEB_TOOL.inputSchema.required, ['action']);
   assert.deepEqual(WEB_TOOL.inputSchema.properties.action.enum, ['search', 'open']);
   assert.equal(WEB_TOOL.inputSchema.additionalProperties, false);
+  assert.equal(WEB_TOOL.inputSchema.properties.limit.minimum, 1);
   assert.equal(WEB_TOOL.inputSchema.properties.limit.maximum, WEB_SEARCH_LIMIT);
+  assert.equal(WEB_TOOL.inputSchema.properties.maxChars.minimum, 500);
+  assert.equal(WEB_TOOL.inputSchema.properties.maxChars.maximum, 20000);
   for (const key of Object.values(WEB_TOOL.inputSchema.properties)) {
     assert.equal(key.description, undefined);
   }

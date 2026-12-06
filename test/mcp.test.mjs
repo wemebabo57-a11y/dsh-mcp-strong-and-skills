@@ -64,7 +64,8 @@ test('stdio initialize, tool discovery, on-demand skills, resources and bounded 
   assert.deepEqual(init.serverInfo, { name: packageInfo.name, version: packageInfo.version });
   assert.ok(init.instructions.length < 1000);
   const listed = await c.request(2, 'tools/list', {});
-  assert.equal(listed.result.tools.length, TOOLS.length);
+  assert.equal(listed.result.tools.length, TOOLS.length - 1);
+  assert.equal(listed.result.tools.some(tool => tool.name === 'strong_browse'), false, 'auto browse stays hidden until a browser is available');
   assert.equal(JSON.stringify(listed).includes('先理解用户'), false, 'skill bodies stay out of discovery');
   const loaded = await c.request(3, 'tools/call', { name: 'strong_skill', arguments: { query: '修复崩溃错误' } });
   assert.equal(loaded.result.isError, false);
@@ -97,7 +98,7 @@ test('MCP shell tool is opt-in, honestly annotated, and executes a real command'
   assert.match(init.instructions, /独立 MCP 服务没有 DSH 会话沙箱/);
   assert.equal(init.instructions.includes('受 DSH 沙箱策略约束'), false);
   const listed = await c.request(2, 'tools/list');
-  assert.equal(listed.result.tools.length, TOOLS.length + 1);
+  assert.equal(listed.result.tools.length, TOOLS.length);
   const shell = listed.result.tools.find(tool => tool.name === 'strong_shell');
   assert.deepEqual(shell.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
   const result = await c.request(3, 'tools/call', { name: 'strong_shell', arguments: { command: 'printf shell-mcp' } });
@@ -113,11 +114,20 @@ test('MCP shell tool is opt-in, honestly annotated, and executes a real command'
   assert.equal(c.stderr, '');
 });
 
+test('MCP browse tool appears only when explicitly enabled', async t => {
+  const c = client(t, 'lean', ['--browse', 'on']);
+  await initialize(c);
+  const listed = await c.request(2, 'tools/list');
+  assert.equal(listed.result.tools.length, TOOLS.length);
+  assert.ok(listed.result.tools.find(tool => tool.name === 'strong_browse'));
+  assert.equal(c.stderr, '');
+});
+
 test('MCP desktop tool is opt-in, destructive and exposes the full action set', async t => {
   const c = client(t, 'lean', ['--desktop', 'on']);
   await initialize(c);
   const listed = await c.request(2, 'tools/list');
-  assert.equal(listed.result.tools.length, TOOLS.length + 1);
+  assert.equal(listed.result.tools.length, TOOLS.length);
   const desktop = listed.result.tools.find(tool => tool.name === 'strong_desktop');
   assert.ok(desktop);
   assert.deepEqual(desktop.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
@@ -153,7 +163,7 @@ test('MCP mode flags enable Claude guidance and extension mode guidance', async 
   assert.match(init.instructions, /工作方法：/);
   assert.match(init.instructions, /计划模式/);
   const listed = await c.request(2, 'tools/list');
-  assert.equal(listed.result.tools.length, TOOLS.length);
+  assert.equal(listed.result.tools.length, TOOLS.length - 1);
 });
 
 test('MCP expanded coding tools return real bounded symbols and parsed diagnostics', async t => {

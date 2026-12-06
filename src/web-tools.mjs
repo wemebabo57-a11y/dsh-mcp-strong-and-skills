@@ -113,8 +113,8 @@ export const WEB_TOOL = Object.freeze({
       action: { type: 'string', enum: ['search', 'open'] },
       query: { type: 'string', maxLength: 500 },
       target: { type: 'string', maxLength: 2000 },
-      limit: { type: 'integer', maximum: WEB_SEARCH_LIMIT },
-      maxChars: { type: 'integer' },
+      limit: { type: 'integer', minimum: 1, maximum: WEB_SEARCH_LIMIT },
+      maxChars: { type: 'integer', minimum: 500, maximum: 20000 },
     },
     required: ['action'],
     additionalProperties: false,
@@ -772,7 +772,8 @@ export async function runWebTool(args = {}, { signal, root = '', config = {} } =
   const action = args.action;
   const allowPrivate = config?.webAllowPrivate === true;
   if (action === 'search') {
-    const results = await search(args.query, Math.min(Number(args.limit ?? 5) || 5, WEB_SEARCH_LIMIT), signal, { root, allowPrivate });
+    const limit = Math.min(Math.max(Number(args.limit ?? 5) || 5, 1), WEB_SEARCH_LIMIT);
+    const results = await search(args.query, limit, signal, { root, allowPrivate });
     return { action, query: args.query, results, hint: '挑一条用 action=open, target=r几；也可以直接给网址。' };
   }
   if (action === 'open') {

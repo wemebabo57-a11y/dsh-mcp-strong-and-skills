@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { WORK_TOOLS, runWorkTool } from '../src/work-tools.mjs';
@@ -83,4 +84,29 @@ test('strong_git rejects flags and traversal in path arguments', async t => {
   }
   await assert.rejects(() => runWorkTool('strong_git', { action: 'blame' }, { root }), /path/);
   await assert.rejects(() => runWorkTool('strong_git', { action: 'log', limit: 0 }, { root }), /invalid|limit/);
+});
+
+test('strong_git treats show as a revision and accepts dots inside file names', async t => {
+  const root = await workspace(t);
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  await fs.mkdir(path.join(root, 'docs'));
+  await fs.writeFile(path.join(root, 'docs', 'a..b.md'), 'content\n');
+  git('add', '.');
+  git('commit', '-qm', 'add docs');
+
+  const diff = await runWorkTool('strong_git', { action: 'diff', path: 'docs/a..b.md' }, { root });
+  assert.equal(diff.exitCode, 0, diff.stderr);
+  const log = await runWorkTool('strong_git', { action: 'log', path: 'docs/a..b.md' }, { root });
+  assert.equal(log.exitCode, 0, log.stderr);
+  assert.match(log.stdout, /add docs/);
+
+  const show = await runWorkTool('strong_git', { action: 'show', path: 'HEAD' }, { root });
+  assert.equal(show.exitCode, 0, show.stderr);
+  assert.match(show.stdout, /add docs/);
+  const showStat = await runWorkTool('strong_git', { action: 'show', path: 'HEAD', limit: 1 }, { root });
+  assert.equal(showStat.exitCode, 0, showStat.stderr);
+  await assert.rejects(() => runWorkTool('strong_git', { action: 'show', path: 'docs/a..b.md' }, { root }), /path/);
 });

@@ -160,6 +160,9 @@ test('web, browser, desktop and builtin shell are opt-in and independently gated
   assert.equal(names(toolsForConfig({ toolSet: 'compact', webTool: true })).includes('strong_web'), false);
   assert.equal(names(toolsForConfig({ webTool: false })).includes('strong_web'), false);
   assert.equal(names(toolsForConfig({ browseTool: 'off' })).includes('strong_browse'), false);
+  assert.equal(names(toolsForConfig({ browseTool: 'auto' }, { browseAvailable: false })).includes('strong_browse'), false);
+  assert.equal(names(toolsForConfig({ browseTool: 'auto' }, { browseAvailable: true })).includes('strong_browse'), true);
+  assert.equal(names(toolsForConfig({ browseTool: 'on' }, { browseAvailable: false })).includes('strong_browse'), true);
   assert.equal(names(toolsForConfig()).includes('strong_desktop'), false);
   assert.equal(names(toolsForConfig({ desktopTool: true })).includes('strong_desktop'), true);
   assert.equal(names(toolsForConfig({ desktopTool: true, toolSet: 'compact' })).includes('strong_desktop'), false);
@@ -176,6 +179,7 @@ test('web, browser, desktop and builtin shell are opt-in and independently gated
   assert.match(buildPolicy({}), /strong_web/);
   assert.match(buildPolicy({}), /strong_browse/);
   assert.doesNotMatch(buildPolicy({ webTool: false, browseTool: 'off' }), /strong_web|strong_browse/);
+  assert.doesNotMatch(buildPolicy({ browseTool: 'auto' }, { browseAvailable: false }), /strong_browse/);
   assert.equal(resolveConfig({ shellBackend: 'builtin' }).shellBackend, 'builtin');
   assert.throws(() => resolveConfig({ browseTool: 'always' }), /browseTool/);
   assert.throws(() => resolveConfig({ ptcMode: 'always' }), /ptcMode/);

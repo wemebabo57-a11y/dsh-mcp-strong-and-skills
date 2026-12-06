@@ -140,6 +140,14 @@ const cases = [
   ['grep -c a words.txt', ''],
   ['! true; echo $?', ''],
   ['exec 3>f3; echo z >&3; cat f3', ''],
+  ['exec 3>f4; cat f4; echo empty', ''],
+  ['echo OLD > f5; exec 3>f5; cat f5', ''],
+  ['exec 3>f6; echo one >&3; echo two >&3; cat f6', ''],
+  ['exec 3>&1; echo via3 >&3', ''],
+  ['exec 3<note.txt; cat <&3', ''],
+  ['exec 3<note.txt; cat <&3; cat <&3', ''],
+  ['exec 3<note.txt; read a <&3; read b <&3; echo "$a/$b"', ''],
+  ['cat <&7; echo status:$?', ''],
   ['f() { echo "$#:$1:$2"; }; f a b', ''],
   ['set -- a b c; echo "$#:$1:$3"; shift; echo "$1"', ''],
   ['echo "$@"', ''],
@@ -213,5 +221,6 @@ for (const [script] of cases) {
   }
 }
 console.log('fails=' + fails + '/' + cases.length);
+process.exitCode = fails ? 1 : 0;
 await rm(rootA, { recursive: true, force: true });
 await rm(rootB, { recursive: true, force: true });

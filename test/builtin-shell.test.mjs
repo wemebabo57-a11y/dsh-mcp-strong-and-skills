@@ -363,6 +363,55 @@ test('builtin shell keeps exec redirection, errexit and indexed assignment seman
   }
 });
 
+test('builtin shell keeps exec file descriptors across commands and reports bad ones', async () => {
+  const root = await makeRoot();
+  try {
+    const run = (command) => runBuiltinShell({ command, cwd: root, root, env: { ...process.env } });
+    await writeFile(path.join(root, 'note.txt'), 'alpha\nbeta\n');
+
+    const truncates = await run('echo OLD > f\nexec 3>f\ncat f\necho end');
+    assert.equal(truncates.exitCode, 0, truncates.stderr);
+    assert.equal(truncates.stdout, 'end\n');
+    assert.equal(await readFile(path.join(root, 'f'), 'utf8'), '');
+
+    const writes = await run('exec 3>f\necho one >&3\necho two >&3\ncat f');
+    assert.equal(writes.exitCode, 0, writes.stderr);
+    assert.equal(writes.stdout, 'one\ntwo\n');
+    assert.equal(await readFile(path.join(root, 'f'), 'utf8'), 'one\ntwo\n');
+
+    const creates = await run('exec 3>g\ntest -f g');
+    assert.equal(creates.exitCode, 0, creates.stderr);
+    assert.equal(await readFile(path.join(root, 'g'), 'utf8'), '');
+
+    const input = await run('exec 3<note.txt\ncat <&3\ncat <&3');
+    assert.equal(input.exitCode, 0, input.stderr);
+    assert.equal(input.stdout, 'alpha\nbeta\n');
+
+    const readTwice = await run('exec 3<note.txt\nread a <&3\nread b <&3\necho "$a/$b"');
+    assert.equal(readTwice.exitCode, 0, readTwice.stderr);
+    assert.equal(readTwice.stdout, 'alpha/beta\n');
+
+    const stdinFile = await run('exec <note.txt\nread line\necho "$line"');
+    assert.equal(stdinFile.exitCode, 0, stdinFile.stderr);
+    assert.equal(stdinFile.stdout, 'alpha\n');
+
+    const dup = await run('exec 3>&1\necho via3 >&3');
+    assert.equal(dup.exitCode, 0, dup.stderr);
+    assert.equal(dup.stdout, 'via3\n');
+
+    const bad = await run('cat <&7\necho status:$?');
+    assert.equal(bad.exitCode, 0, bad.stderr);
+    assert.equal(bad.stdout, 'status:1\n');
+    assert.match(bad.stderr, /^7: Bad file descriptor/);
+
+    const closed = await run('exec 3>h\nexec 3>&-\necho after');
+    assert.equal(closed.exitCode, 0, closed.stderr);
+    assert.equal(closed.stdout, 'after\n');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('external output past the capture cap is killed with a non-zero exit', async () => {
   const root = await makeRoot();
   try {

@@ -1,6 +1,6 @@
 {
   "name": "dsh-strong-skills",
-  "version": "0.4.5-preview.1",
+  "version": "0.4.5",
   "description": "Lean coding skills and bounded workspace tools for DeepSeek Harness, with an optional sandbox-aware shell and a built-in stdio MCP server.",
   "repository": { "type": "git", "url": "git+https://github.com/wemebabo57-a11y/dsh-mcp-strong-and-skills.git" },
   "homepage": "https://github.com/wemebabo57-a11y/dsh-mcp-strong-and-skills#readme",
@@ -14,6 +14,7 @@
   "scripts": {
     "test": "node --test",
     "check": "node scripts/check.mjs",
+    "parity": "node scripts/parity-shell.mjs",
     "budget": "node bin/strong.mjs budget",
     "build:ui": "node scripts/build-ui.mjs",
     "mcp": "node bin/strong.mjs serve --root .",
