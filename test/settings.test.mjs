@@ -88,7 +88,7 @@ test('host refusal/reconnect updates and transport errors preserve accepted sett
 test('invalid UI values never reach the Host and reset clears overrides atomically', async () => {
   const f = fixture();
   const controller = createSettingsController(f.form);
-  for (const [field, value] of [['thinkingLevel', 'extreme'], ['enhancedThinking', 'false'], ['claudeMode', 'true'], ['expandMode', 'true'], ['planMode', 1], ['reviewMode', 0], ['exploreMode', 'false'], ['shellTool', 'true'], ['shellBackend', 'fish'], ['shellPath', 'x'.repeat(1001)], ['wslDistro', 'x'.repeat(101)], ['brandIntent', 'x'.repeat(201)], ['maxSkillLoads', 3], ['maxFiles', 1.5]]) {
+  for (const [field, value] of [['thinkingLevel', 'extreme'], ['enhancedThinking', 'false'], ['claudeMode', 'true'], ['expandMode', 'true'], ['reviewMode', 0], ['exploreMode', 'false'], ['webAllowPrivate', 'true'], ['browseTool', 'always'], ['ptcMode', 'always'], ['browserPath', 'x'.repeat(1001)], ['brandIntent', 'x'.repeat(201)], ['maxFiles', 1.5]]) {
     assert.equal(await controller.set(field, value), false);
   }
   assert.equal(f.writes.length, 0);
@@ -101,7 +101,7 @@ test('invalid UI values never reach the Host and reset clears overrides atomical
 
 test('older Host profiles show extension modes off without writing defaults and mode reset clears overrides', async () => {
   const previous = { ...defaults() };
-  const fields = ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode'];
+  const fields = ['claudeMode', 'expandMode', 'reviewMode', 'exploreMode'];
   for (const field of fields) delete previous[field];
   const f = fixture({ status: 'ready', writable: true, value: previous });
   const controller = createSettingsController(f.form);
@@ -112,8 +112,8 @@ test('older Host profiles show extension modes off without writing defaults and 
     assert.equal(controller.store.getSnapshot().value[field], true);
   }
   f.form.set = async () => false;
-  assert.equal(await controller.set('planMode', false), false);
-  assert.equal(controller.store.getSnapshot().value.planMode, true);
+  assert.equal(await controller.set('reviewMode', false), false);
+  assert.equal(controller.store.getSnapshot().value.reviewMode, true);
   assert.equal(await controller.reset(), true);
   for (const field of fields) assert.equal(controller.store.getSnapshot().value[field], false, field);
   const resets = f.writes.at(-1).ops.map(operation => operation.path[0]);
@@ -123,14 +123,14 @@ test('older Host profiles show extension modes off without writing defaults and 
 
 test('optional numeric overrides display the same profile defaults as the runtime', async () => {
   const raw = { ...defaults() };
-  for (const field of ['maxOutputChars', 'maxFiles', 'maxFileBytes', 'maxSkillLoads']) delete raw[field];
+  for (const field of ['maxOutputChars', 'maxFiles', 'maxFileBytes']) delete raw[field];
   const f = fixture({ status: 'ready', writable: true, value: raw });
   const controller = createSettingsController(f.form);
   for (const profile of ['lean', 'balanced', 'thorough']) {
     f.form.publish({ value: { ...raw, profile } });
     const display = controller.store.getSnapshot().value;
     const runtime = resolveConfig({ profile });
-    for (const field of ['maxOutputChars', 'maxFiles', 'maxFileBytes', 'maxSkillLoads']) assert.equal(display[field], runtime[field]);
+    for (const field of ['maxOutputChars', 'maxFiles', 'maxFileBytes']) assert.equal(display[field], runtime[field]);
   }
   f.form.publish({ value: { ...raw, profile: 'lean', maxFiles: 45 } });
   assert.equal(controller.store.getSnapshot().value.maxFiles, 45);
@@ -318,8 +318,8 @@ test('number and text blur edits restore saved values on refusal and read-only f
 test('both native surfaces expose bilingual mode switches, persist choices, and explain enhanced-off behavior', async () => {
   const f = fixture();
   const ui = pluginFixture(f.form);
-  const fields = ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode'];
-  const dependent = new Set(['planMode', 'reviewMode', 'exploreMode']);
+  const fields = ['claudeMode', 'expandMode', 'reviewMode', 'exploreMode'];
+  const dependent = new Set(['reviewMode', 'exploreMode']);
   for (const dictionary of [EN, ZH]) {
     for (const surface of ['settings.section', 'plugins.bundle.config']) {
       const tree = ui.render(surface, dictionary);
@@ -363,81 +363,53 @@ test('both native surfaces expose bilingual mode switches, persist choices, and 
   reopened.dispose();
 });
 
-test('optional shell starts off, explains native-tool separation, and enables dependent controls only after consent', async () => {
+test('browser and PTC controls persist through the Host form', async () => {
   const f = fixture();
   const ui = pluginFixture(f.form);
   let tree = ui.render();
-  assert.equal(control(tree, 'shellTool').props.checked, false);
-  assert.equal(control(tree, 'shellTool').props.disabled, false);
-  for (const field of ['shellBackend', 'shellPath', 'wslDistro']) assert.equal(control(tree, field).props.disabled, true, field);
-  assert.ok(content(tree).includes(EN.shellHint));
-  assert.equal(content(tree).includes(EN.shellOn), false);
-  control(tree, 'shellTool').props.onChange({ currentTarget: { checked: true } });
-  await tick();
-  assert.deepEqual(f.writes[0], { field: 'shellTool', value: true });
-  tree = ui.render();
-  for (const field of ['shellBackend', 'shellPath', 'wslDistro']) assert.equal(control(tree, field).props.disabled, false, field);
-  assert.ok(content(tree).includes(EN.shellOn));
-  const backend = control(tree, 'shellBackend');
-  assert.deepEqual(backend.children.map(node => node.props.value), ['auto', 'git-bash', 'wsl', 'bash', 'pwsh', 'cmd', 'builtin']);
-  assert.equal(backend.children.find(node => node.props.value === 'bash').children[0], EN.shellBash);
-  assert.equal(backend.children.find(node => node.props.value === 'builtin').children[0], EN.shellBuiltin);
-  assert.equal(control(tree, 'webTool').props.checked, true);
+  assert.equal(control(tree, 'webAllowPrivate').props.checked, false);
   assert.equal(control(tree, 'browseTool').props.value, 'auto');
   assert.deepEqual(control(tree, 'browseTool').children.map(node => node.props.value), ['auto', 'on', 'off']);
   assert.equal(control(tree, 'ptcMode').props.value, 'auto');
   assert.deepEqual(control(tree, 'ptcMode').children.map(node => node.props.value), ['auto', 'on', 'off']);
   assert.equal(control(tree, 'browserPath').props.defaultValue, '');
-  backend.props.onChange({ currentTarget: { value: 'git-bash' } });
+  control(tree, 'webAllowPrivate').props.onChange({ currentTarget: { checked: true } });
   await tick();
-  assert.deepEqual(f.writes[1], { field: 'shellBackend', value: 'git-bash' });
-  control(ui.render(), 'shellPath').props.onBlur({ currentTarget: { value: 'C:/Program Files/Git/bin/bash.exe' } });
+  assert.deepEqual(f.writes[0], { field: 'webAllowPrivate', value: true });
+  control(ui.render(), 'browseTool').props.onChange({ currentTarget: { value: 'on' } });
   await tick();
-  assert.deepEqual(f.writes[2], { field: 'shellPath', value: 'C:/Program Files/Git/bin/bash.exe' });
-  control(ui.render(), 'wslDistro').props.onBlur({ currentTarget: { value: 'Ubuntu' } });
+  assert.deepEqual(f.writes[1], { field: 'browseTool', value: 'on' });
+  control(ui.render(), 'ptcMode').props.onChange({ currentTarget: { value: 'off' } });
   await tick();
-  assert.deepEqual(f.writes[3], { field: 'wslDistro', value: 'Ubuntu' });
-  control(ui.render(), 'shellTool').props.onChange({ currentTarget: { checked: false } });
+  assert.deepEqual(f.writes[2], { field: 'ptcMode', value: 'off' });
+  control(ui.render(), 'browserPath').props.onBlur({ currentTarget: { value: 'C:/Apps/chrome.exe' } });
   await tick();
-  tree = ui.render();
-  assert.equal(content(tree).includes(EN.shellOn), false);
-  for (const field of ['shellBackend', 'shellPath', 'wslDistro']) assert.equal(control(tree, field).props.disabled, true, field);
+  assert.deepEqual(f.writes[3], { field: 'browserPath', value: 'C:/Apps/chrome.exe' });
   ui.dispose();
 });
 
-test('desktop control starts off, is expanded-only, and warns before granting live desktop access', async () => {
+test('removed 0.4.x controls are not rendered and their settings are rejected', () => {
   const f = fixture();
   const ui = pluginFixture(f.form);
-  let tree = ui.render();
-  assert.equal(control(tree, 'desktopTool').props.checked, false);
-  assert.equal(control(tree, 'desktopTool').props.disabled, false);
-  assert.ok(content(tree).includes(EN.desktopToolHint));
-  assert.equal(content(tree).includes(EN.desktopOn), false);
-  assert.throws(() => validateSetting('desktopTool', 'true'), /must be boolean/);
-  control(tree, 'desktopTool').props.onChange({ currentTarget: { checked: true } });
-  await tick();
-  assert.deepEqual(f.writes[0], { field: 'desktopTool', value: true });
-  tree = ui.render();
-  assert.equal(control(tree, 'desktopTool').props.checked, true);
-  assert.ok(content(tree).includes(EN.desktopOn));
-  control(tree, 'toolSet').props.onChange({ currentTarget: { value: 'compact' } });
-  await tick();
-  tree = ui.render();
-  assert.equal(control(tree, 'desktopTool').props.disabled, true);
-  assert.equal(content(tree).includes(EN.desktopOn), false);
-  assert.ok(content(tree).includes(EN.desktopCompact));
+  const tree = ui.render();
+  for (const field of ['webTool', 'desktopTool', 'shellTool', 'shellBackend', 'shellPath', 'wslDistro', 'planMode', 'maxSkillLoads']) {
+    assert.equal(control(tree, field), undefined, field);
+  }
+  assert.throws(() => validateSetting('shellTool', true), /Unknown setting/);
+  assert.throws(() => validateSetting('desktopTool', true), /Unknown setting/);
+  assert.throws(() => validateSetting('planMode', true), /Unknown setting/);
+  assert.throws(() => validateSetting('browseTool', 'always'), /Invalid browseTool/);
+  assert.throws(() => validateSetting('ptcMode', 'always'), /Invalid ptcMode/);
   ui.dispose();
 });
 
-test('older Host profiles migrate legacy bashTool to the shell display default without writing', () => {
-  const previous = { ...defaults(), bashTool: true };
-  delete previous.shellTool;
+test('older Host profiles ignore retired fields without writing', () => {
+  const previous = { ...defaults(), bashTool: true, shellTool: true, shellBackend: 'git-bash', webTool: false, desktopTool: true, planMode: true, maxSkillLoads: 1 };
   const f = fixture({ status: 'ready', writable: true, value: previous });
   const controller = createSettingsController(f.form);
-  assert.equal(controller.store.getSnapshot().value.shellTool, true);
-  assert.equal(controller.store.getSnapshot().value.shellBackend, 'auto');
-  assert.equal(controller.store.getSnapshot().value.shellPath, '');
-  assert.equal(controller.store.getSnapshot().value.wslDistro, '');
+  for (const field of ['shellTool', 'shellBackend', 'webTool', 'desktopTool', 'planMode', 'maxSkillLoads']) {
+    assert.equal(controller.store.getSnapshot().value[field], undefined, field);
+  }
   assert.deepEqual(f.writes, []);
   controller.dispose();
 });
@@ -499,7 +471,7 @@ test('packaged bundle is fresh, registers lazily, and runs the same client surfa
   assert.ok(content(ui.render()).includes(EN.unavailable));
   f.form.publish({ status: 'ready', writable: true, value: defaults() });
   assert.ok(control(ui.render('plugins.bundle.config'), 'enhancedThinking'));
-  const fields = ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode'];
+  const fields = ['claudeMode', 'expandMode', 'reviewMode', 'exploreMode'];
   control(ui.render('plugins.bundle.config'), 'expandMode').props.onChange({ currentTarget: { checked: true } });
   await tick();
   for (const field of fields) {

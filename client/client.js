@@ -84,12 +84,10 @@ const SETTINGS_ENTRY = 'strong-skills';
 const SETTINGS_PACKAGE = 'dsh-strong-skills';
 const SETTINGS_FIELDS = Object.freeze([
   'enhancedThinking', 'thinkingLevel', 'clarification', 'modelPreset', 'toolSet',
-  'webTool', 'webAllowPrivate', 'browseTool', 'desktopTool', 'ptcMode', 'browserPath',
-  'claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode',
-  'shellTool', 'shellBackend', 'shellPath', 'wslDistro',
+  'webAllowPrivate', 'browseTool', 'ptcMode', 'browserPath',
+  'claudeMode', 'expandMode', 'reviewMode', 'exploreMode',
   'profile', 'allowBrandColors', 'brandIntent', 'maxOutputChars', 'maxFiles',
-  'maxFileBytes', 'maxSkillLoads',
-  'knowledgeConfig',
+  'maxFileBytes', 'knowledgeConfig',
 ]);
 
 /**
@@ -101,40 +99,41 @@ const SETTINGS_FIELDS = Object.freeze([
 const RESET_FIELDS = Object.freeze(SETTINGS_FIELDS.filter(field => field !== 'knowledgeConfig'));
 
 /**
- * Legacy 0.4.x profiles persist 'bashTool'. Unsetting only 'shellTool' would
- * let the migration in resolveConfig revive the shell from that alias, so an
- * inherited reset clears both.
+ * Retired 0.4.x fields remain in the native schema so old profiles load, but
+ * resetting inherited settings clears them too instead of leaving stale values
+ * behind forever.
  */
-const RESET_ALIASES = Object.freeze(['bashTool']);
+const RESET_ALIASES = Object.freeze([
+  'weNeedToThinking', 'unlimitedTokens', 'bashTool', 'shellTool', 'shellBackend',
+  'shellPath', 'wslDistro', 'desktopTool', 'webTool', 'planMode', 'maxSkillLoads',
+]);
 
 const CHOICES = Object.freeze({
   thinkingLevel: ['balanced', 'deep'],
   clarification: ['auto', 'more', 'few'],
   modelPreset: ['auto', 'deepseek-v4-pro', 'deepseek-v4.1-flash-1017', 'generic'],
   toolSet: ['compact', 'expanded'],
-  shellBackend: ['auto', 'git-bash', 'wsl', 'bash', 'pwsh', 'cmd', 'builtin'],
   browseTool: ['auto', 'on', 'off'],
   ptcMode: ['auto', 'on', 'off'],
   profile: ['lean', 'balanced', 'thorough'],
 });
 
 const LIMITS = Object.freeze({
-  maxOutputChars: [2000, 20000], maxFiles: [20, 5000],
-  maxFileBytes: [1024, 262144], maxSkillLoads: [1, 2],
+  maxOutputChars: [2000, 20000], maxFiles: [20, 5000], maxFileBytes: [1024, 262144],
 });
 
 const PROFILE_LIMITS = Object.freeze({
-  lean: { maxOutputChars: 4000, maxFiles: 400, maxSkillLoads: 1 },
-  balanced: { maxOutputChars: 6000, maxFiles: 800, maxSkillLoads: 2 },
-  thorough: { maxOutputChars: 12000, maxFiles: 2000, maxSkillLoads: 2 },
+  lean: { maxOutputChars: 4000, maxFiles: 400 },
+  balanced: { maxOutputChars: 6000, maxFiles: 800 },
+  thorough: { maxOutputChars: 12000, maxFiles: 2000 },
 });
 
 /** Config's optional limit overrides inherit their runtime defaults from the selected profile. */
 function displaySettings(value) {
   if (value === undefined) return undefined;
-  const defaults = { ...PROFILE_LIMITS[value.profile ?? 'balanced'], maxFileBytes: 262144, claudeMode: false, expandMode: false, planMode: false, reviewMode: false, exploreMode: false, knowledgeConfig: '', shellTool: false, shellBackend: 'auto', shellPath: '', wslDistro: '', webTool: true, webAllowPrivate: false, browseTool: 'auto', desktopTool: false, ptcMode: 'auto', browserPath: '' };
-  if (value.shellTool === undefined && value.bashTool === true) defaults.shellTool = true;
-  const resolved = { ...value };
+  const defaults = { ...PROFILE_LIMITS[value.profile ?? 'balanced'], maxFileBytes: 262144, claudeMode: false, expandMode: false, reviewMode: false, exploreMode: false, knowledgeConfig: '', webAllowPrivate: false, browseTool: 'auto', ptcMode: 'auto', browserPath: '' };
+  const resolved = {};
+  for (const field of SETTINGS_FIELDS) if (value[field] !== undefined) resolved[field] = value[field];
   for (const [field, fallback] of Object.entries(defaults)) {
     if (resolved[field] === undefined) resolved[field] = fallback;
   }
@@ -151,16 +150,12 @@ function knowledgeProblem(value) {
 
 function validateSetting(field, value) {
   if (!SETTINGS_FIELDS.includes(field)) throw new TypeError('Unknown setting: ' + field);
-  if (['enhancedThinking', 'allowBrandColors', 'claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode', 'shellTool', 'webTool', 'webAllowPrivate', 'desktopTool'].includes(field)) {
+  if (['enhancedThinking', 'allowBrandColors', 'claudeMode', 'expandMode', 'reviewMode', 'exploreMode', 'webAllowPrivate'].includes(field)) {
     if (typeof value !== 'boolean') throw new TypeError(field + ' must be boolean');
   } else if (field === 'knowledgeConfig') {
     parseKnowledgeConfig(value);
   } else if (field === 'brandIntent') {
     if (typeof value !== 'string' || value.length > 200) throw new TypeError('Brand intent must be at most 200 characters');
-  } else if (field === 'shellPath') {
-    if (typeof value !== 'string' || value.length > 1000 || /[\0\r\n]/.test(value)) throw new TypeError('Shell path must be a single-line string up to 1000 characters');
-  } else if (field === 'wslDistro') {
-    if (typeof value !== 'string' || value.length > 100 || /[\0\r\n]/.test(value)) throw new TypeError('WSL distro must be a single-line string up to 100 characters');
   } else if (field === 'browserPath') {
     if (typeof value !== 'string' || value.length > 1000 || /[\0\r\n]/.test(value)) throw new TypeError('Browser path must be a single-line string up to 1000 characters');
   } else if (Object.hasOwn(CHOICES, field)) {
@@ -706,13 +701,13 @@ const SETTINGS_CSS = `
 
 const EN = Object.freeze({
   ...KNOWLEDGE_EN,
-  title: 'Strong Skills', intro: 'Every model gets stronger planning, verification, and clarification. DeepSeek strategies add specialized guidance.',
+  title: 'Strong Skills', intro: 'Every model gets stronger planning, verification, and clarification. DeepSeek strategies add specialized guidance. Host tools stay in charge; this plugin adds project context and code navigation.',
   persistence: 'Changes save to this Harness profile and apply to the next request.',
   loading: 'Loading saved preferences…', unavailable: 'Strong Skills settings are unavailable in this profile.',
   availabilityTitle: 'Check the Harness connection',
   availabilityHint: 'The Strong Skills browser interface is loaded. Its settings become editable when the Host exposes the strong-skills settings namespace.',
   availabilityProfile: 'Confirm that dsh-strong-skills is installed and enabled in the Harness profile serving this page. Another profile or Host can have different plugins.',
-  availabilityVersion: 'Use a compatible Harness version (0.2.1-rc.3 or newer, below 0.3.0), then restart Harness and reload this page after installing or updating the plugin.',
+  availabilityVersion: 'Use a compatible Harness version (0.3.0-rc.5 or newer, below 0.4.0), then restart Harness and reload this page after installing or updating the plugin.',
   availabilityLogs: 'If the settings still do not load, check the Host plugin logs for a failed startup or rejected settings schema. This page will update automatically when the Host serves the settings.',
   readonly: 'This profile is read only. Saved preferences are shown below.',
   enhanced: 'Enhanced thinking', enhancedHint: 'Plan before acting, inspect uncertainty, and verify important results.',
@@ -722,38 +717,26 @@ const EN = Object.freeze({
   auto: 'Automatic', more: 'Ask more', few: 'Ask less', model: 'Model strategy', modelHint: 'Universal enhancements for every model, with specialized DeepSeek guidance. The actual model stays selected.',
   pro: 'DeepSeek V4 Pro', flash: 'DeepSeek V4.1 Flash · 1017', generic: 'Universal',
   modelNote: 'Automatic uses specialized guidance for supported DeepSeek models and universal enhancements for all others. Choose the actual model and provider reasoning settings in Settings → Models. The Flash strategy follows the rolling deepseek-flash API model.',
-  tools: 'Tool set', toolsHint: 'Expanded adds navigation and inspection tools; compact keeps the core tools.', compact: 'Compact', expanded: 'Expanded',
-  network: 'Web, browser and desktop tools', networkHint: 'Compact mode omits them; expanded mode adds them. Browser screenshots are only shown to vision models; desktop control is opt-in and visible actions may be irreversible.',
-  webTool: 'Web search tool', webToolHint: 'Adds strong_web: search returns a short JSON list of ids, titles, links, and snippets; open reads a page by id or URL without launching a browser.',
-  webAllowPrivate: 'Allow private network access', webAllowPrivateHint: 'Off by default to block SSRF: strong_web rejects localhost, private, link-local, and cloud metadata addresses. Enable only when you intentionally need to read a local or intranet page.',
-  browseTool: 'Browser tool', browseToolHint: 'Adds strong_browse: a real headless Chrome/Edge with no visible window. Vision models can see screenshots; text models should use strong_web.',
+  tools: 'Tool set', toolsHint: 'Expanded adds strong_review and optional strong_browse; compact keeps strong_context and strong_code.', compact: 'Compact', expanded: 'Expanded',
+  network: 'Web and browser tools', networkHint: 'Compact mode omits strong_browse; expanded mode adds it. Browser screenshots are only shown to vision models; text-only models use the host web_search/web_fetch.',
+  webAllowPrivate: 'Allow private network access', webAllowPrivateHint: 'Off by default to block SSRF: strong_browse rejects localhost, private, link-local, and cloud metadata addresses. Enable only when you intentionally need to read a local or intranet page.',
+  browseTool: 'Browser tool', browseToolHint: 'Adds strong_browse: a real headless Chrome/Edge with no visible window. Vision models can see screenshots; text models should use the host web_search/web_fetch.',
   browseAuto: 'Automatic (vision models only)', browseOn: 'Always on', browseOff: 'Off',
   ptcMode: 'PTC guidance', ptcModeHint: 'Adds short guidance for calling tools inside run_code: parallel reads, selected fields only, close the browser when done. Automatic detects run_code.',
   ptcOn: 'Always on', ptcOff: 'Off',
   browserPath: 'Browser executable (optional)', browserPathHint: 'Absolute path to chrome.exe, msedge.exe, or brave.exe. Leave empty to detect automatically.',
-  desktopTool: 'Desktop control (Windows)', desktopToolHint: 'Requires the expanded tool set. Adds strong_desktop: global mouse and keyboard input, window control, program launch, and full-screen or window screenshots. Live desktop tests are handed to you by default. Actions may be irreversible.',
-  desktopOn: 'strong_desktop is on: the model can control the live Windows desktop, including other applications. Review actions carefully; screenshots can contain anything visible on screen.',
-  desktopCompact: 'Desktop control is hidden while the compact tool set is selected. Switch to expanded to enable it.',
-  shell: 'Shell tool', shellHint: 'When on, the model runs every shell command through strong_shell (Git Bash, WSL Bash, POSIX Bash, PowerShell, cmd, or the plugin’s built-in Bash): faster, with structured stdout/stderr/exitCode. It takes over from the host bash/pwsh/terminal tool; the DSH default-shell setting itself is unchanged.',
-  shellEnable: 'Enable strong_shell', shellEnableHint: 'Adds strong_shell and makes it the model’s shell tool: the working directory starts inside this project, and commands inherit the DSH sandbox policy — full access only when this session itself is danger-full-access; otherwise writes outside the workspace are rejected, and a missing sandbox provider fails closed.',
-  shellBackend: 'Shell backend', shellBackendHint: 'Automatic prefers Git Bash on Windows, then WSL, PowerShell, and cmd, and falls back to the built-in Bash. macOS and Linux use Bash, then the built-in Bash.',
-  shellPath: 'Executable path (optional)', shellPathHint: 'Absolute path to bash.exe, pwsh.exe, cmd.exe, or wsl.exe. Leave empty to detect automatically.',
-  wslDistro: 'WSL distribution (optional)', wslDistroHint: 'Distribution name such as Ubuntu. Leave empty to use the default distribution.',
-  shellOn: 'strong_shell is on: the model uses it for every shell command instead of the host shell tool. Commands inherit this session’s DSH sandbox policy.',
-  shellAuto: 'Automatic', shellGitBash: 'Git Bash', shellBash: 'POSIX Bash', shellWsl: 'WSL Bash', shellPwsh: 'PowerShell', shellCmd: 'cmd.exe', shellBuiltin: 'Built-in Bash',
-  modes: 'Working modes', modesHint: 'Optional guidance. Expanded mode enables three extra task modes; Claude mode works independently.',
+  modes: 'Working modes', modesHint: 'Optional guidance. Expanded mode enables two extra task modes; Claude mode works independently.',
   claudeMode: 'Claude mode', claudeModeHint: 'For every model: frontend inspiration from warm neutrals, clear hierarchy, whitespace, and restrained accents; task guidance follows goals, evidence, and verification. Your project’s brand comes first.',
-  expandMode: 'Expanded mode', expandModeHint: 'Master switch for the three extra task modes below: plan, review, and explore. Off by default.',
-  planMode: 'Plan mode', planModeHint: 'Lead with observable acceptance criteria and a plan of at most three steps before changing code.',
+  expandMode: 'Expanded mode', expandModeHint: 'Master switch for the two extra task modes below: review and explore. Off by default.',
   reviewMode: 'Review mode', reviewModeHint: 'Self-review correctness, failure paths, and regressions before delivery, then verify with evidence.',
   exploreMode: 'Explore mode', exploreModeHint: 'Read conventions, implementation, callers, and public interfaces before editing; do not guess.',
   modesNote: 'These modes provide method guidance without switching models. Expanded mode is separate from the expanded tool set.',
-  expandNote: 'Plan, review, and explore modes require expanded mode. Expanded mode is independent of the tool set above.',
+  expandNote: 'Review and explore modes require expanded mode. Expanded mode is independent of the tool set above.',
   modesThinkingOff: 'Enhanced thinking is off. Claude frontend guidance remains active; Claude planning guidance is paused. Your mode preferences stay saved.',
   budget: 'Resource budget', profile: 'Profile', profileHint: 'Set the default amount of workspace context and tool output.', lean: 'Lean', thorough: 'Thorough',
   design: 'Design preferences', brand: 'Allow brand colors', brandHint: 'Use brand colors when a project needs them.', intent: 'Brand intent', intentHint: 'Optional design direction, up to 200 characters. Saved when you leave the field.',
   advanced: 'Advanced limits', advancedHint: 'Custom limits override profile defaults. Number edits save when you leave the field.',
-  maxOutputChars: 'Output characters', maxFiles: 'Files per scan', maxFileBytes: 'Bytes per file', maxSkillLoads: 'Skill loads per call',
+  maxOutputChars: 'Output characters', maxFiles: 'Files per scan', maxFileBytes: 'Bytes per file',
   invalidNumber: 'Enter a whole number between',
   reset: 'Use inherited settings',
   saved: 'Saved', saving: 'Saving…', refused: 'The change was refused. The saved profile values have been reloaded.', failed: 'Could not save. Check the connection and try again.',
@@ -761,51 +744,39 @@ const EN = Object.freeze({
 
 const ZH = Object.freeze({
   ...KNOWLEDGE_ZH,
-  title: 'Strong Skills 编程增强', intro: '所有模型均可增强规划、验证与需求澄清；DeepSeek 策略额外提供专用指导。',
+  title: 'Strong Skills 编程增强', intro: '所有模型均可增强规划、验证与需求澄清；DeepSeek 策略额外提供专用指导。宿主工具优先，本插件补充项目上下文与代码定位。',
   persistence: '更改会保存到当前 Harness 配置，并在下一次请求时生效。',
   loading: '正在加载已保存的设置…', unavailable: '当前配置中没有可用的 Strong Skills 设置。', readonly: '当前配置为只读，以下为已保存的设置。',
   availabilityTitle: '检查 Harness 连接',
   availabilityHint: 'Strong Skills 浏览器界面已加载。Host 提供 strong-skills 设置命名空间后，即可编辑设置。',
   availabilityProfile: '请确认 dsh-strong-skills 已安装，并在当前页面所连接的 Harness 配置中启用。不同配置或 Host 的插件可能不同。',
-  availabilityVersion: '请使用兼容的 Harness 版本（0.2.1-rc.3 及以上、低于 0.3.0）。安装或更新插件后，重启 Harness 并重新加载此页面。',
+  availabilityVersion: '请使用兼容的 Harness 版本（0.3.0-rc.5 及以上、低于 0.4.0）。安装或更新插件后，重启 Harness 并重新加载此页面。',
   availabilityLogs: '如果设置仍未加载，请检查 Host 插件日志中的启动失败或设置结构被拒绝信息。Host 提供设置后，此页面会自动更新。',
   enhanced: '增强思考', enhancedHint: '执行前规划，识别不确定性，并验证重要结果。', off: '增强思考已关闭。开启后可使用下方的思考与澄清偏好。',
   thinking: '思考等级', thinkingHint: '调整 Strong Skills 的规划与验证深度。', balanced: '均衡', deep: '深度',
   clarification: '澄清频率', clarificationHint: '遇到会影响结果的不确定性时，选择主动询问的频率。', auto: '自动', more: '多问一些', few: '少问一些',
   model: '模型策略', modelHint: '所有模型均有通用增强，DeepSeek 可选专用指导；不切换实际模型。', pro: 'DeepSeek V4 Pro', flash: 'DeepSeek V4.1 Flash · 1017', generic: '通用增强',
   modelNote: '「自动」为支持的 DeepSeek 模型应用专用指导，其他模型保留全部通用增强。实际模型及推理参数请在「设置 → 模型」中选择。Flash 策略对应滚动更新的 deepseek-flash API 模型。',
-  tools: '工具集', toolsHint: '扩展模式增加导航与检查工具；精简模式保留核心工具。', compact: '精简', expanded: '扩展',
-  network: '联网、浏览器与桌面', networkHint: '精简模式不加载这些工具，扩展模式才加入；浏览器截图只给视觉模型看。桌面操作需显式开启，发生在真实桌面上，可能不可逆。',
-  webTool: '联网检索工具', webToolHint: '增加 strong_web：search 返回带 id、标题、网址和摘要的短 JSON；open 用 id 或网址读正文，不启动浏览器。',
-  webAllowPrivate: '允许访问内网', webAllowPrivateHint: '默认关闭以防 SSRF：strong_web 会拒绝 localhost、内网、链路本地和云元数据地址。仅在确需读取本地或内网页面时开启。',
-  browseTool: '浏览器工具', browseToolHint: '增加 strong_browse：真实的无头 Chrome/Edge，不显示窗口。视觉模型能直接看截图；文本模型请用 strong_web。',
+  tools: '工具集', toolsHint: '扩展模式增加 strong_review 和可选的 strong_browse；精简模式保留 strong_context 与 strong_code。', compact: '精简', expanded: '扩展',
+  network: '联网与浏览器', networkHint: '精简模式不加载 strong_browse，扩展模式才加入；浏览器截图只给视觉模型看，文本模型请用宿主 web_search/web_fetch。',
+  webAllowPrivate: '允许访问内网', webAllowPrivateHint: '默认关闭以防 SSRF：strong_browse 会拒绝 localhost、内网、链路本地和云元数据地址。仅在确需读取本地或内网页面时开启。',
+  browseTool: '浏览器工具', browseToolHint: '增加 strong_browse：真实的无头 Chrome/Edge，不显示窗口。视觉模型能直接看截图；文本模型请用宿主 web_search/web_fetch。',
   browseAuto: '自动（仅视觉模型）', browseOn: '始终开启', browseOff: '关闭',
   ptcMode: 'PTC 引导', ptcModeHint: '宿主在 run_code 里调用工具时附加简短指导：并行读取、只取需要的字段、用完关闭浏览器。「自动」会检测 run_code。',
   ptcOn: '始终开启', ptcOff: '关闭',
   browserPath: '浏览器路径（可选）', browserPathHint: 'chrome.exe、msedge.exe 或 brave.exe 的绝对路径；留空自动探测。',
-  desktopTool: '桌面操作（Windows）', desktopToolHint: '需要扩展工具集。增加 strong_desktop：真实全局键鼠、窗口控制、启动程序和全屏或窗口截图。真机验收默认由你操作；部分桌面操作不可逆。',
-  desktopOn: 'strong_desktop 已开启：AI 可以操作真实 Windows 桌面，包括其他软件。请逐项确认操作；截图可能包含屏幕上的任何内容。',
-  desktopCompact: '精简工具集下不会加载桌面工具；切换到扩展工具集后才能启用。',
-  shell: 'Shell 工具', shellHint: '开启后 AI 直接用 strong_shell 执行所有 shell 命令（Git Bash、WSL Bash、POSIX Bash、PowerShell、cmd 或插件自带内置 Bash）：更快、返回结构化 stdout/stderr/exitCode。工具选择上它会替代宿主 bash/pwsh/terminal；DSH 默认 shell 设置本身不变。',
-  shellEnable: '启用 strong_shell', shellEnableHint: '增加 strong_shell 并作为 AI 的 shell 工具：工作目录从当前项目内开始，命令继承 DSH 沙箱策略——只有本会话本身是 danger-full-access 才全权，否则项目外写入会被拒绝，缺少可用沙箱时直接失败。',
-  shellBackend: 'Shell 后端', shellBackendHint: '自动模式在 Windows 优先 Git Bash，其次 WSL、PowerShell、cmd，最后回退到内置 Bash；macOS 与 Linux 先用 Bash，再用内置 Bash。',
-  shellPath: '可执行文件路径（可选）', shellPathHint: 'bash.exe、pwsh.exe、cmd.exe 或 wsl.exe 的绝对路径；留空自动探测。',
-  wslDistro: 'WSL 发行版（可选）', wslDistroHint: '如 Ubuntu；留空使用默认发行版。',
-  shellOn: 'strong_shell 已开启：AI 将直接用它执行所有 shell 命令，不再选用宿主原生命令工具。命令继承本会话的 DSH 沙箱策略。',
-  shellAuto: '自动', shellGitBash: 'Git Bash', shellBash: 'POSIX Bash', shellWsl: 'WSL Bash', shellPwsh: 'PowerShell', shellCmd: 'cmd.exe', shellBuiltin: '内置 Bash',
-  modes: '工作模式', modesHint: '按需开启。扩展模式可额外启用计划、审查、探索三个任务模式；Claude 模式独立生效。',
+  modes: '工作模式', modesHint: '按需开启。扩展模式可额外启用审查、探索两个任务模式；Claude 模式独立生效。',
   claudeMode: 'Claude 模式', claudeModeHint: '适用于所有模型：前端参考暖中性色、清晰层级、留白与克制的强调色；解题从目标、证据到验证展开。优先尊重项目品牌。',
-  expandMode: '扩展模式', expandModeHint: '下方三个任务模式的总开关：计划、审查、探索。默认关闭。',
-  planMode: '计划模式', planModeHint: '动手前先给出可观察验收标准和至多三步计划。',
+  expandMode: '扩展模式', expandModeHint: '下方两个任务模式的总开关：审查、探索。默认关闭。',
   reviewMode: '审查模式', reviewModeHint: '交付前自审正确性、失败路径与回归，并按证据验证。',
   exploreMode: '探索模式', exploreModeHint: '先读约定、实现、调用方与公开接口，不凭猜测改代码。',
   modesNote: '模式提供方法与解题引导，不切换模型；扩展模式与上方「扩展工具集」相互独立。',
-  expandNote: '计划、审查、探索模式需先开启扩展模式；扩展模式与「扩展工具集」相互独立。',
+  expandNote: '审查、探索模式需先开启扩展模式；扩展模式与「扩展工具集」相互独立。',
   modesThinkingOff: '增强思考已关闭：Claude 前端指导仍生效，其规划引导暂停；模式偏好继续保存。',
   budget: '资源预算', profile: '资源档位', profileHint: '设置工作区上下文与工具输出的默认用量。', lean: '轻量', thorough: '详尽',
   design: '设计偏好', brand: '允许品牌色', brandHint: '项目需要时使用品牌色。', intent: '品牌意图', intentHint: '可选的设计方向，最多 200 字；离开输入框时保存。',
   advanced: '高级限制', advancedHint: '自定义限制优先于资源档位的默认值；离开数字输入框时保存。',
-  maxOutputChars: '输出字符数', maxFiles: '每次扫描文件数', maxFileBytes: '单文件字节数', maxSkillLoads: '单次技能加载数',
+  maxOutputChars: '输出字符数', maxFiles: '每次扫描文件数', maxFileBytes: '单文件字节数',
   invalidNumber: '请输入介于以下范围的整数：',
   reset: '恢复继承设置', saved: '已保存', saving: '正在保存…',
   refused: '更改未被接受，已重新加载保存的配置。', failed: '保存失败，请检查连接后重试。',
@@ -921,28 +892,15 @@ function createSettingsSection(h) {
       h('div', { className: 'strong-settings__group' },
         h('h3', null, t('network')),
         h('p', { className: 'strong-settings__hint' }, t('networkHint')),
-        toggle('webTool', 'webTool', 'webToolHint'),
         toggle('webAllowPrivate', 'webAllowPrivate', 'webAllowPrivateHint'),
         select('browseTool', 'browseTool', 'browseToolHint', [['auto', 'browseAuto'], ['on', 'browseOn'], ['off', 'browseOff']]),
         select('ptcMode', 'ptcMode', 'ptcModeHint', [['auto', 'auto'], ['on', 'ptcOn'], ['off', 'ptcOff']]),
-        text('browserPath', 'browserPath', 'browserPathHint', 1000, 'C:/Program Files/Google/Chrome/Application/chrome.exe'),
-        toggle('desktopTool', 'desktopTool', 'desktopToolHint', disabled || value.toolSet === 'compact'),
-        value.desktopTool && value.toolSet === 'expanded' ? h('p', { className: 'strong-settings__notice', role: 'status' }, t('desktopOn')) : null,
-        value.toolSet === 'compact' ? h('p', { className: 'strong-settings__notice', role: 'status' }, t('desktopCompact')) : null),
-      h('div', { className: 'strong-settings__group' },
-        h('h3', null, t('shell')),
-        h('p', { className: 'strong-settings__hint' }, t('shellHint')),
-        toggle('shellTool', 'shellEnable', 'shellEnableHint'),
-        select('shellBackend', 'shellBackend', 'shellBackendHint', [['auto', 'shellAuto'], ['git-bash', 'shellGitBash'], ['wsl', 'shellWsl'], ['bash', 'shellBash'], ['pwsh', 'shellPwsh'], ['cmd', 'shellCmd'], ['builtin', 'shellBuiltin']], disabled || !value.shellTool),
-        text('shellPath', 'shellPath', 'shellPathHint', 1000, 'C:/Program Files/Git/bin/bash.exe', disabled || !value.shellTool),
-        text('wslDistro', 'wslDistro', 'wslDistroHint', 100, 'Ubuntu', disabled || !value.shellTool),
-        value.shellTool ? h('p', { className: 'strong-settings__notice', role: 'status' }, t('shellOn')) : null),
+        text('browserPath', 'browserPath', 'browserPathHint', 1000, 'C:/Program Files/Google/Chrome/Application/chrome.exe')),
       h('div', { className: 'strong-settings__group strong-settings__modes' },
         h('h3', null, t('modes')),
         h('p', { className: 'strong-settings__hint' }, t('modesHint')),
         toggle('claudeMode', 'claudeMode', 'claudeModeHint'),
         toggle('expandMode', 'expandMode', 'expandModeHint'),
-        toggle('planMode', 'planMode', 'planModeHint', disabled || !value.expandMode),
         toggle('reviewMode', 'reviewMode', 'reviewModeHint', disabled || !value.expandMode),
         toggle('exploreMode', 'exploreMode', 'exploreModeHint', disabled || !value.expandMode),
         h('p', { className: 'strong-settings__hint' }, t('modesNote')),
@@ -955,7 +913,7 @@ function createSettingsSection(h) {
         h('details', null, h('summary', null, t('advanced')),
           h('p', { className: 'strong-settings__hint' }, t('advancedHint')),
           limit('maxOutputChars', 2000, 20000), limit('maxFiles', 20, 5000),
-          limit('maxFileBytes', 1024, 262144), limit('maxSkillLoads', 1, 2))),
+          limit('maxFileBytes', 1024, 262144))),
       h('div', { className: 'strong-settings__group' }, h('h3', null, t('design')),
         toggle('allowBrandColors', 'brand', 'brandHint'),
         row('brandIntent', 'intent', 'intentHint', h('textarea', {

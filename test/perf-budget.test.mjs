@@ -74,6 +74,15 @@ test('fitResult keeps a custom hint', () => {
   assert.ok(JSON.stringify(out).length <= 200);
 });
 
+test('fitResult keeps a hint carried by the value', () => {
+  const out = fitResult({ text: 'x'.repeat(5000), hint: '正文预算用尽' }, 300);
+  assert.equal(out.hint, '正文预算用尽');
+  assert.equal(out.truncated, true);
+  assert.ok(JSON.stringify(out).length <= 300);
+  const overridden = fitResult({ text: 'x'.repeat(5000), hint: 'value hint' }, 300, { hint: 'option hint' });
+  assert.equal(overridden.hint, 'option hint');
+});
+
 test('fitResult falls back to the minimal object for an empty object over budget', () => {
   const out = fitResult({}, 1);
   assert.deepEqual(out, { truncated: true, hint: DEFAULT_HINT });

@@ -4,10 +4,11 @@ export const POLICY_SECTION = 'strong-skills:policy';
 
 /** Resolve the route accepted by this assembly, never the previous request header. */
 export function selectionForAssembly(assembly, context = {}) {
-  // Hosts that explicitly capture a selection may pass it in their context.
+  // DSH 0.3.0 passes the step's captured selection to both the section provider
+  // and the assembly waterfall. Older hosts only publish it on the Agent model.
   if (context.modelSelection !== undefined) return context.modelSelection;
-  // DSH rc.3 installModelSelection publishes the captured route only after its
-  // assembly waterfall returns. Section providers run too early to read it.
+  const current = context.agent?.model?.current?.();
+  if (current !== undefined) return current;
   if (context.agent && typeof assembly.variables?.model === 'string') {
     return { model: assembly.variables.model, provider: assembly.variables.provider };
   }
@@ -24,7 +25,7 @@ export function installNativePolicy(ctx, currentConfig, options = {}) {
   const browseState = selection => typeof options.browseAvailable === 'function' ? options.browseAvailable(selection) : undefined;
   ctx.systemPrompt.section({ name: POLICY_SECTION, order: 650,
     text: (context = {}) => {
-      const selection = context.modelSelection;
+      const selection = context.modelSelection !== undefined ? context.modelSelection : (context.agent?.model?.current?.() ?? context.agent?.options);
       return buildPolicy(currentConfig(), {
         selection,
         ptcAvailable: ptcAvailable(ctx),

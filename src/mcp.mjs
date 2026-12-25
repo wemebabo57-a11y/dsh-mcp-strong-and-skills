@@ -6,10 +6,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { readFile, stat } from 'node:fs/promises';
 
 // A small, dependency-free stdio implementation of the negotiated MCP subset.
-// No HTTP listener, sampling, prompts, or subscriptions. The optional strong_shell
-// tool executes commands only when explicitly enabled; its cwd starts inside the
-// project, but MCP has no DSH session sandbox, so the command itself runs with the
-// current user permissions. The initialize policy says this explicitly.
+// No HTTP listener, sampling, prompts, or subscriptions. The server exposes the
+// plugin's unique tools; skills remain available as strong:// resources.
 export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_FRAME_BYTES = 1024 * 1024;
 const MAX_IN_FLIGHT = 16;
@@ -63,29 +61,22 @@ export function startMcp({ root, config = {}, input = process.stdin, output = pr
       }
       state = 'initializing';
       return { protocolVersion: PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0],
-        capabilities: { tools: {}, resources: {} }, serverInfo: { name: packageInfo.name, version: packageInfo.version }, instructions: buildPolicy(engine.config, { root: engine.workspace.root, shellSandboxed: false, browseAvailable }) };
+        capabilities: { tools: {}, resources: {} }, serverInfo: { name: packageInfo.name, version: packageInfo.version }, instructions: buildPolicy(engine.config, { root: engine.workspace.root, browseAvailable }) };
     }
     if (state !== 'ready') throw Object.assign(new Error('Send initialize and notifications/initialized first'), { rpcCode: -32002 });
     if (params !== undefined && (!params || typeof params !== 'object' || Array.isArray(params))) throw Object.assign(new Error('Parameters must be an object'), { rpcCode: -32602 });
     if (method === 'tools/list') {
       if (params?.cursor !== undefined) throw Object.assign(new Error('This static list has no cursor'), { rpcCode: -32602 });
-      return { tools: tools.map(tool => ({ ...tool, annotations: tool.name === 'strong_shell'
-        ? { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
-        : tool.name === 'strong_desktop'
-          ? { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
-          : tool.name === 'strong_browse'
-            ? { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
-            // The task list only changes this process's memory: not read-only, not destructive.
-            : tool.name === 'strong_task'
-              ? { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
-              : { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: tool.name === 'strong_web' || (tool.name === 'strong_context' && remoteKnowledge) } })) };
+      return { tools: tools.map(tool => ({ ...tool, annotations: tool.name === 'strong_browse'
+        ? { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        : { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: tool.name === 'strong_context' && remoteKnowledge } })) };
     }
     if (method === 'tools/call') {
       if (!params || typeof params.name !== 'string' || !tools.some(tool => tool.name === params.name)) throw Object.assign(new Error('Unknown tool'), { rpcCode: -32602 });
       try {
         const value = await engine.call(params.name, Object.hasOwn(params, 'arguments') ? params.arguments : {}, { signal });
         const content = [{ type: 'text', text: JSON.stringify(value) }];
-        const attached = params.name === 'strong_browse' || params.name === 'strong_desktop' ? await imageContent(value) : null;
+        const attached = params.name === 'strong_browse' ? await imageContent(value) : null;
         if (attached?.image) content.push(attached.image);
         if (attached?.note) content.push({ type: 'text', text: attached.note });
         return { content, isError: false };

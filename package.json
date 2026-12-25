@@ -1,28 +1,81 @@
 {
   "name": "dsh-strong-skills",
-  "version": "0.4.5",
-  "description": "Lean coding skills and bounded workspace tools for DeepSeek Harness, with an optional sandbox-aware shell and a built-in stdio MCP server.",
-  "repository": { "type": "git", "url": "git+https://github.com/wemebabo57-a11y/dsh-mcp-strong-and-skills.git" },
+  "version": "0.5.0-preview.2",
+  "description": "Coding skills, project context, code navigation, and review tools for DeepSeek Harness, with a built-in stdio MCP server.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wemebabo57-a11y/dsh-mcp-strong-and-skills.git"
+  },
   "homepage": "https://github.com/wemebabo57-a11y/dsh-mcp-strong-and-skills#readme",
-  "bugs": { "url": "https://github.com/wemebabo57-a11y/dsh-mcp-strong-and-skills/issues" },
+  "bugs": {
+    "url": "https://github.com/wemebabo57-a11y/dsh-mcp-strong-and-skills/issues"
+  },
   "type": "module",
   "main": "./src/index.mjs",
-  "exports": { ".": "./src/index.mjs", "./engine": "./src/engine.mjs", "./client": "./client/client.js" },
-  "bin": { "dsh-strong": "./bin/strong.mjs" },
-  "files": ["src", "bin", "client", "skills", "examples", "docs", "scripts", "test", "cordis.patch.yml", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"],
-  "engines": { "node": ">=24.9.0", "dsh": ">=0.2.1-rc.3 <0.3.0" },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./engine": "./src/engine.mjs",
+    "./client": "./client/client.js"
+  },
+  "bin": {
+    "dsh-strong": "./bin/strong.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "client",
+    "skills",
+    "examples",
+    "docs",
+    "scripts",
+    "test",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": ">=0.3.0-rc.5 <0.4.0"
+  },
   "scripts": {
     "test": "node --test",
     "check": "node scripts/check.mjs",
-    "parity": "node scripts/parity-shell.mjs",
     "budget": "node bin/strong.mjs budget",
     "build:ui": "node scripts/build-ui.mjs",
     "mcp": "node bin/strong.mjs serve --root .",
     "prepack": "npm run check && npm test"
   },
-  "keywords": ["dsh-plugin", "deepseek-harness", "mcp", "skills", "coding", "git-bash", "wsl"],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "mcp",
+    "skills",
+    "coding",
+    "browser"
+  ],
   "license": "MIT",
-  "peerDependencies": { "@deepseek-ai/schemastery": "~3.18.5" },
-  "peerDependenciesMeta": { "@deepseek-ai/schemastery": { "optional": true } },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" }, "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-settings-general", "@deepseek-ai/dsh-client-ui-plugin-manager"] } }
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  }
 }

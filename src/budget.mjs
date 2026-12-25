@@ -176,7 +176,10 @@ function minimalResult(value, hint) {
 // One walk measures every candidate; batches then remove whole tails, so a result
 // with thousands of items costs one pass instead of one serialization per item.
 export function fitResult(value, maxChars, options = {}) {
-  const hint = options.hint ?? DEFAULT_HINT;
+  // Keep a tool-authored hint instead of replacing it with the generic English one:
+  // callers such as strong_browse explain the cap in the same language as their errors.
+  const ownHint = value && typeof value === 'object' && typeof value.hint === 'string' ? value.hint : '';
+  const hint = options.hint ?? (ownHint || DEFAULT_HINT);
   if (!Number.isFinite(maxChars)) return value;
   if (size(value) <= maxChars) return value;
   try {

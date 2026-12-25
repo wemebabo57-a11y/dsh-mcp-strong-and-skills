@@ -36,7 +36,7 @@ jobs:
         run: npm run check && npm test
 
   host-contract:
-    name: Real DSH rc.3 prompt assembly
+    name: Real DSH 0.3.0 prompt assembly
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -50,6 +50,6 @@ jobs:
           node-version: 24.x
           package-manager-cache: false
       - name: Install an isolated host without scripts
-        run: npm install --prefix "$RUNNER_TEMP/strong-skills-host" --no-package-lock --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.2.1-rc.3
-      - name: Verify real model selection and final system prompt
+        run: npm install --prefix "$RUNNER_TEMP/strong-skills-host" --no-package-lock --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.5
+      - name: Verify real model selection, skills, tools, and final system prompt
         run: node scripts/check-host.mjs --runtime "$RUNNER_TEMP/strong-skills-host"

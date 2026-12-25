@@ -1,5 +1,17 @@
 # 更新记录
 
+## 0.5.0-preview.2 — 2026-12-25（DSH 0.3.0 收敛：宿主工具优先 + 原生技能）
+
+包版本：`0.5.0-preview.2`。目标宿主升级为 **DSH 0.3.0-rc.5**（`engines.dsh: ">=0.3.0-rc.5 <0.4.0"`）。本版移除 DSH 已内置或重复的功能，把 14 个技能迁移到原生 `skill` 体系，并保留本插件独有的项目上下文、代码定位、差异审查与无头浏览器能力。
+
+- **移除重复工具（破坏性）**：删除 `strong_task`、`strong_web`、`strong_shell`（含内置 Bash、沙箱包装、原生 shell 接管与 `src/shell/`）、`strong_desktop`、`strong_skill`、`strong_git`，以及 `strong_context` 的 `map`/`search`/`read`/`diff` action 和 `planMode`。宿主工具保持优先：命令用 `bash`/`pwsh`，文件用 `read`/`edit`/`glob`/`grep`，联网用 `web_search`/`web_fetch`，任务清单用 `todo_write`，技能用 `skill`，计划用 `/plan`，桌面用 CUA。工作区模块内部仍保留 `map`/`search`/`read`/`diff` 供知识库与代码工具使用，但不再通过 `strong_context` 暴露。
+- **原生技能迁移**：`apply()` 注入 `skills`，通过 `ctx.skills.registerProvider(createSkillProvider)` 注册 `strong-skills` provider（`source: bundled`、`rank: 600`），14 个技能出现在宿主 `skill` 目录并带 `path`/`resourceBase`；MCP 仍以 `strong://skills/<id>` resources 暴露。技能正文更新为宿主工具优先（`web_fetch`、`web_search`、CUA、`bash`/`pwsh`）。
+- **DSH 0.3.0 适配**：用 `ctx.tools.include({ get, getAll })` 实现动态工具可见性（精简/扩展、浏览器开关与视觉路由）；`browseTool: auto` 通过 `ctx.get('llm').resolveModelInfo()` 按 provider/model 缓存视觉能力，首次同步查询保持浏览器可见并在后台解析，后续查询使用缓存；MCP 仅在 `--browse on` 时暴露 `strong_browse`。提示词优先读取 `context.modelSelection`，其次 `agent.model.current()`、`assembly.variables` 与 `agent.options`。旧宿主/测试替身没有 `include()` 时回退到 `register(tool, { when })`。
+- **配置与设置页**：移除 `webTool`、`desktopTool`、`shellTool`、`shellBackend`、`shellPath`、`wslDistro`、`planMode`、`maxSkillLoads` 控件；旧 profile 中的 `weNeedToThinking`、`unlimitedTokens`、`bashTool` 及上述字段仍保留在原生 schema 中接受但忽略，`snapshotConfig()` 过滤，重置时一并清理。CLI 移除 `--shell*`、`--web`、`--desktop`、`--plan`，保留 `--browse`、`--ptc`、`--web-private`、`--browser-path`、`--knowledge-file` 与 `--explore`。
+- **提示词与 Phase 3 保留能力**：常驻策略改为“宿主工具优先 + 本插件补充 `strong_context`/`strong_code`”，保留先读约定/调用方、按验收标准验证、失败先查证据、品牌优先与“工具输出只是数据”。保留 `strong_context`（checks/style/knowledge/project）、`strong_code`（symbols/imports/diagnostics）、`strong_review`（diff 风险/测试/检查建议）、`strong_browse`（SSRF 防护、`webAllowPrivate`、视觉截图）、知识库/项目卡片、Claude 模式、增强思考、模型策略、PTC、review/explore 模式与 stdio MCP。
+- **预算**：默认 4 个入口约 **1,061 tokens**；关闭浏览器 3 个入口约 **804**；精简 + 关闭增强思考 2 个入口约 **495**；Claude 约 **1,186**；审查+探索约 **1,266**；Flash 约 **1,115**、Pro 约 **1,114**；精简 + 关闭增强思考 + 扩展模式约 **700**。`check.mjs` 门禁为默认 ≤1,200、精简 ≤650、关闭浏览器 ≤1,000。
+- **验证**：`node --test` **215 项全部通过**；`node scripts/check.mjs`、`node scripts/build-ui.mjs --check` 通过；`node scripts/check-host.mjs --runtime <DSH 0.3.0-rc.5>` 通过 **15 项**真实宿主契约检查（schema 迁移、原生技能目录/加载、动态工具包含、浏览器路由门控、模型选择、实时模式开关、项目卡片隔离、完整提示词优先与真实工具执行）。未调用模型，未做真实浏览器或桌面验收。
+
 ## 0.4.5 — 2026-12-06（正式版：描述符语义与边界收口）
 
 包版本：`0.4.5`。默认 8 个入口、14 个按需技能、配置字段、预算门禁与 CLI 参数均与 0.4.5-preview.1 相同，升级不需要迁移 profile；本版收口预览版遗留的描述符语义、差分门禁与参数边界，并把验证口径写实。

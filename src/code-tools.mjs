@@ -3,15 +3,16 @@ import { WorkspaceError } from './workspace.mjs';
 import { validateArguments as validateSchema } from './validation.mjs';
 import { fitResult } from './budget.mjs';
 
-export const EXTRA_TOOLS = Object.freeze([
-  { name: 'strong_code', description: '只读定位：symbols 声明、imports 导入图、diagnostics（贴原始报错）。', inputSchema: { type: 'object', properties: {
-    action: { type: 'string', enum: ['symbols', 'imports', 'diagnostics'] }, path: { type: 'string', maxLength: 1000 }, text: { type: 'string', maxLength: 5000 }, limit: { type: 'integer', minimum: 1, maximum: 80, description: '最多 80' },
-  }, required: ['action'], additionalProperties: false } },
-  { name: 'strong_review', description: '只读审查 diff：变更文件、风险位置与相关测试。', inputSchema: { type: 'object', properties: {
-    path: { type: 'string', maxLength: 1000 }, limit: { type: 'integer', minimum: 1, maximum: 80, description: '最多 80' },
-    scope: { type: 'string', enum: ['unstaged', 'staged', 'all'] },
-  }, additionalProperties: false } },
-]);
+export const CODE_TOOL = Object.freeze({ name: 'strong_code', description: '只读定位：symbols 声明、imports 导入图、diagnostics（贴原始报错）。', inputSchema: { type: 'object', properties: {
+  action: { type: 'string', enum: ['symbols', 'imports', 'diagnostics'] }, path: { type: 'string', maxLength: 1000 }, text: { type: 'string', maxLength: 5000 }, limit: { type: 'integer', minimum: 1, maximum: 80, description: '最多 80' },
+}, required: ['action'], additionalProperties: false } });
+
+export const REVIEW_TOOL = Object.freeze({ name: 'strong_review', description: '只读审查 diff：变更文件、风险位置、相关测试与检查建议。', inputSchema: { type: 'object', properties: {
+  path: { type: 'string', maxLength: 1000 }, limit: { type: 'integer', minimum: 1, maximum: 80, description: '最多 80' },
+  scope: { type: 'string', enum: ['unstaged', 'staged', 'all'] },
+}, additionalProperties: false } });
+
+export const EXTRA_TOOLS = Object.freeze([CODE_TOOL, REVIEW_TOOL]);
 
 const SOURCE_EXTENSIONS = /\.(?:[cm]?[jt]sx?|py|go|rs|java|cs|php|rb)$/i;
 const SCRIPT_EXTENSIONS = /\.[cm]?[jt]sx?$/i;

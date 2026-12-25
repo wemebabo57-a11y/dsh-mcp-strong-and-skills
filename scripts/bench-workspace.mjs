@@ -107,11 +107,6 @@ async function buildGitTree() {
 
 const CASES = [
   { name: 'list', action: (workspace) => workspace.list('.') },
-  { name: 'map', action: (workspace) => workspace.run({ action: 'map', limit: 80 }) },
-  { name: 'search-full', action: (workspace) => workspace.run({ action: 'search', query: 'needle_marker', limit: 80 }) },
-  { name: 'search-early', action: (workspace) => workspace.run({ action: 'search', query: 'export', limit: 5 }) },
-  { name: 'search-terms', action: (workspace) => workspace.run({ action: 'search', query: 'needle_marker value0', mode: 'terms', limit: 40 }) },
-  { name: 'search-subdir', action: (workspace) => workspace.run({ action: 'search', path: 'src/mod-07', query: 'compute', limit: 20 }) },
   { name: 'style', action: (workspace) => workspace.run({ action: 'style', limit: 40 }) },
   { name: 'checks', action: (workspace) => workspace.run({ action: 'checks' }) },
   { name: 'read', action: (workspace) => workspace.run({ action: 'read', path: 'src/mod-03/file-04.mjs', limit: 60 }) },
@@ -119,9 +114,7 @@ const CASES = [
 
 const GIT_CASES = [
   { name: 'git-list', action: (workspace) => workspace.list('.') },
-  { name: 'git-map', action: (workspace) => workspace.run({ action: 'map', limit: 80 }) },
-  { name: 'git-search', action: (workspace) => workspace.run({ action: 'search', query: 'needle_marker', limit: 40 }) },
-  { name: 'git-search-early', action: (workspace) => workspace.run({ action: 'search', query: 'export', limit: 5 }) },
+  { name: 'git-diff', action: (workspace) => workspace.run({ action: 'diff', scope: 'all' }) },
 ];
 
 function median(values) {

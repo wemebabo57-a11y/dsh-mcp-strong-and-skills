@@ -3,7 +3,7 @@
     "strong": {
       "command": "node",
       "args": [
-        "/absolute/path/to/dsh-strong-skills/bin/strong.mjs",
+        "/absolute/path/to/dsh-mcp-strong-and-skills/bin/strong.mjs",
         "serve",
         "--root",
         "/absolute/path/to/your-project",

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { resolveConfig } from '../src/config.mjs';
 import { BASE_TOOLS, StrongEngine, budgetReport, buildPolicy, toolsForConfig } from '../src/engine.mjs';
-import { createTailCollector, decodeBytes } from '../src/stream-output.mjs';
 import { WAIT_SHORTCUTS, WaitGate } from '../src/browse.mjs';
 
 // A config large enough that re-parsing it per call dominates the measurement:
@@ -79,92 +78,7 @@ test('the engine keeps the resolved revision it was built from', async () => {
   assert.deepEqual(toolsForConfig(engine.config), toolsForConfig(resolved));
   await assert.rejects(engine.call('strong_missing', {}), /Unknown tool/);
   const compact = new StrongEngine('.', { toolSet: 'compact' });
-  await assert.rejects(compact.call('strong_web', {}), /Unknown tool/);
-});
-
-// The collector replaced by the ring buffer, kept as the reference behavior.
-function referenceTextCollector(limit = 64 * 1024) {
-  const total = Math.max(1024, limit);
-  const headLimit = Math.floor(total / 4);
-  const tailLimit = total - headLimit;
-  let head = Buffer.alloc(0);
-  let tail = Buffer.alloc(0);
-  let bytes = 0;
-  return {
-    push(chunk) {
-      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-      if (!value.length) return;
-      bytes += value.length;
-      if (head.length < headLimit) {
-        const take = Math.min(headLimit - head.length, value.length);
-        head = Buffer.concat([head, value.subarray(0, take)]);
-        tail = Buffer.concat([tail, value.subarray(take)]);
-      } else tail = Buffer.concat([tail, value]);
-      if (tail.length > tailLimit) tail = tail.subarray(tail.length - tailLimit);
-    },
-    read() {
-      const truncated = bytes > headLimit + tailLimit;
-      const omitted = Math.max(0, bytes - head.length - tail.length);
-      const text = truncated
-        ? decodeBytes(head, { trimTail: true })
-          + '\n…[truncated: 已省略 ' + omitted + ' 字节，保留开头与末尾]…\n'
-          + decodeBytes(tail, { trimLead: true })
-        : decodeBytes(Buffer.concat([head, tail]));
-      return { text, truncated, bytes, omitted };
-    },
-  };
-}
-
-test('the ring collector returns exactly what the concatenating collector returned', () => {
-  let seed = 20241112;
-  const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
-  const samples = [
-    Buffer.from('纯文本输出 ✓ '),
-    Buffer.from([0xff, 0xfe, 0x00, 0x41]),
-    Buffer.from('plain ascii line\n'),
-    Buffer.from([0xe4, 0xb8]),
-  ];
-  for (const limit of [1024, 4096, 65536]) {
-    for (let round = 0; round < 25; round += 1) {
-      const expected = referenceTextCollector(limit);
-      const actual = createTailCollector(limit);
-      const chunks = Math.floor(random() * 24);
-      for (let index = 0; index < chunks; index += 1) {
-        const pick = random();
-        let chunk;
-        if (pick < 0.12) chunk = Buffer.alloc(0);
-        else if (pick < 0.3) chunk = Buffer.alloc(Math.floor(random() * limit * 2) + 1, 0x61 + (index % 26));
-        else if (pick < 0.4) chunk = '文字' + index;
-        else {
-          const base = samples[index % samples.length];
-          chunk = Buffer.concat(Array.from({ length: Math.floor(random() * 40) + 1 }, () => base));
-        }
-        expected.push(chunk);
-        actual.push(chunk);
-        if (index % 4 === 0) assert.deepEqual(actual.read(), expected.read());
-      }
-      assert.deepEqual(actual.read(), expected.read());
-    }
-  }
-});
-
-test('the ring collector copies each byte once instead of per chunk', () => {
-  const chunk = Buffer.from('line of shell output 0123456789 abcdef\n'.repeat(13).slice(0, 512));
-  const concatenating = () => {
-    const collector = referenceTextCollector();
-    for (let index = 0; index < 512; index += 1) collector.push(chunk);
-    return collector.read();
-  };
-  const ring = () => {
-    const collector = createTailCollector();
-    for (let index = 0; index < 512; index += 1) collector.push(chunk);
-    return collector.read();
-  };
-  assert.deepEqual(ring(), concatenating());
-  const slow = bestOf(concatenating, 1, 3);
-  const fast = bestOf(ring, 1, 3);
-  assert.ok(fast * 3 < slow,
-    'ring collector took ' + fast.toFixed(2) + 'ms, concatenating collector took ' + slow.toFixed(2) + 'ms for 512 chunks of 512 B');
+  await assert.rejects(compact.call('strong_review', {}), /Unknown tool/);
 });
 
 test('a wait that runs alone still sleeps for its duration', async () => {

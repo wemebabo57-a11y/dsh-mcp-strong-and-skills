@@ -51,31 +51,13 @@ test('CLI enhancement flags and generated patches preserve effective options', (
   assert.equal(run(['budget', '--thinking', 'invalid']).status, 1);
 });
 
-test('optional shell flags round-trip through executable configuration', () => {
-  const shellArgs = ['--shell', 'on', '--shell-backend', 'git-bash', '--wsl-distro', 'Ubuntu'];
-  const native = run(['config', '--mode', 'native', '--root', root, ...shellArgs]);
-  assert.equal(native.status, 0, native.stderr);
-  assert.match(native.stdout, /shellTool: true/);
-  assert.match(native.stdout, /shellBackend: "git-bash"/);
-  assert.match(native.stdout, /wslDistro: "Ubuntu"/);
-  const mcp = run(['config', '--mode', 'mcp', '--root', root, ...shellArgs]);
-  assert.equal(mcp.status, 0, mcp.stderr);
-  const args = JSON.parse(mcp.stdout.match(/args: (.+)/)[1]);
-  for (const [flag, value] of [['--shell', 'on'], ['--shell-backend', 'git-bash'], ['--wsl-distro', 'Ubuntu']]) {
-    const index = args.lastIndexOf(flag);
-    assert.ok(index >= 0, flag);
-    assert.equal(args[index + 1], value);
+test('retired 0.4.x flags are rejected instead of silently accepted', () => {
+  for (const args of [['budget', '--shell', 'on'], ['budget', '--shell-backend', 'git-bash'], ['budget', '--wsl-distro', 'Ubuntu'], ['budget', '--web', 'off'], ['budget', '--desktop', 'on'], ['budget', '--plan', 'on'], ['budget', '--shell-path', 'C:/Git/bin/bash.exe']]) {
+    const result = run(args);
+    assert.equal(result.status, 1, JSON.stringify(args));
+    assert.match(result.stderr, /Unknown option/);
+    assert.equal(result.stdout, '');
   }
-  const budget = run(['budget', ...shellArgs]);
-  assert.equal(budget.status, 0, budget.stderr);
-  assert.equal(JSON.parse(budget.stdout).residentTools, TOOLS.length + 1);
-  const off = run(['config', '--mode', 'native', '--root', root, '--shell', 'off']);
-  assert.equal(off.status, 0, off.stderr);
-  assert.match(off.stdout, /shellTool: false/);
-  const invalid = run(['budget', '--shell', 'maybe']);
-  assert.equal(invalid.status, 1);
-  assert.equal(invalid.stdout, '');
-  assert.match(invalid.stderr, /must be on or off/);
 });
 
 test('invalid CLI usage fails visibly on stderr', () => {
@@ -88,22 +70,22 @@ test('invalid CLI usage fails visibly on stderr', () => {
 });
 
 test('optional extension mode flags round-trip through native and MCP configuration without coercing values', () => {
-  const modeArgs = ['--claude-mode', 'on', '--expand', 'on', '--plan', 'on', '--review-mode', 'on', '--explore', 'on'];
+  const modeArgs = ['--claude-mode', 'on', '--expand', 'on', '--review-mode', 'on', '--explore', 'on'];
   const native = run(['config', '--mode', 'native', '--root', root, ...modeArgs]);
   assert.equal(native.status, 0, native.stderr);
-  for (const field of ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode']) assert.match(native.stdout, new RegExp(field + ': true'));
+  for (const field of ['claudeMode', 'expandMode', 'reviewMode', 'exploreMode']) assert.match(native.stdout, new RegExp(field + ': true'));
   const mcp = run(['config', '--mode', 'mcp', '--root', root, ...modeArgs]);
   assert.equal(mcp.status, 0, mcp.stderr);
   const args = JSON.parse(mcp.stdout.match(/args: (.+)/)[1]);
-  assert.deepEqual(args.slice(-10), modeArgs);
+  assert.deepEqual(args.slice(-8), modeArgs);
   // The generated server invocation must accept the same flags.
   const budget = run(['budget', ...modeArgs]);
   assert.equal(budget.status, 0, budget.stderr);
   assert.ok(JSON.parse(budget.stdout));
-  const off = run(['config', '--mode', 'native', '--root', root, '--claude-mode', 'off', '--expand', 'off', '--plan', 'off', '--review-mode', 'off', '--explore', 'off']);
+  const off = run(['config', '--mode', 'native', '--root', root, '--claude-mode', 'off', '--expand', 'off', '--review-mode', 'off', '--explore', 'off']);
   assert.equal(off.status, 0, off.stderr);
-  for (const field of ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode']) assert.match(off.stdout, new RegExp(field + ': false'));
-  for (const flag of ['--claude-mode', '--expand', '--plan', '--review-mode', '--explore']) {
+  for (const field of ['claudeMode', 'expandMode', 'reviewMode', 'exploreMode']) assert.match(off.stdout, new RegExp(field + ': false'));
+  for (const flag of ['--claude-mode', '--expand', '--review-mode', '--explore']) {
     const invalid = run(['budget', flag, 'true']);
     assert.equal(invalid.status, 1);
     assert.equal(invalid.stdout, '');
@@ -111,36 +93,26 @@ test('optional extension mode flags round-trip through native and MCP configurat
   }
 });
 
-test('network, browser, desktop and PTC flags round-trip without hidden network calls', () => {
-  const args = ['--web', 'off', '--browse', 'off', '--ptc', 'off', '--browser-path', 'C:/Apps/chrome.exe'];
+test('browser, PTC and private-network flags round-trip without hidden network calls', () => {
+  const args = ['--browse', 'off', '--ptc', 'off', '--browser-path', 'C:/Apps/chrome.exe'];
   const native = run(['config', '--mode', 'native', '--root', root, ...args]);
   assert.equal(native.status, 0, native.stderr);
-  assert.match(native.stdout, /webTool: false/);
   assert.match(native.stdout, /browseTool: "off"/);
   assert.match(native.stdout, /ptcMode: "off"/);
   assert.match(native.stdout, /browserPath: "C:\/Apps\/chrome\.exe"/);
   const mcp = run(['config', '--mode', 'mcp', '--root', root, ...args]);
   assert.equal(mcp.status, 0, mcp.stderr);
   const mcpArgs = JSON.parse(mcp.stdout.match(/args: (.+)/)[1]);
-  for (const [flag, value] of [['--web', 'off'], ['--browse', 'off'], ['--ptc', 'off'], ['--browser-path', 'C:/Apps/chrome.exe']]) {
+  for (const [flag, value] of [['--browse', 'off'], ['--ptc', 'off'], ['--browser-path', 'C:/Apps/chrome.exe']]) {
     const index = mcpArgs.lastIndexOf(flag);
     assert.ok(index >= 0, flag);
     assert.equal(mcpArgs[index + 1], value);
   }
-  const budget = run(['budget', '--web', 'off', '--browse', 'off']);
+  const budget = run(['budget', '--browse', 'off']);
   assert.equal(budget.status, 0, budget.stderr);
-  assert.equal(JSON.parse(budget.stdout).residentTools, TOOLS.length - 2);
-  const withoutBrowser = run(['budget', '--web', 'on', '--browse', 'off']);
-  assert.equal(JSON.parse(withoutBrowser.stdout).residentTools, TOOLS.length - 1);
-  const desktopNative = run(['config', '--mode', 'native', '--root', root, '--desktop', 'on']);
-  assert.equal(desktopNative.status, 0, desktopNative.stderr);
-  assert.match(desktopNative.stdout, /desktopTool: true/);
-  const desktopMcp = run(['config', '--mode', 'mcp', '--root', root, '--desktop', 'on']);
-  assert.equal(desktopMcp.status, 0, desktopMcp.stderr);
-  const desktopMcpArgs = JSON.parse(desktopMcp.stdout.match(/args: (.+)/)[1]);
-  assert.equal(desktopMcpArgs[desktopMcpArgs.lastIndexOf('--desktop') + 1], 'on');
-  assert.equal(JSON.parse(run(['budget', '--desktop', 'on']).stdout).residentTools, TOOLS.length + 1);
-  assert.match(run(['config', '--mode', 'native', '--root', root, '--desktop', 'off']).stdout, /desktopTool: false/);
+  assert.equal(JSON.parse(budget.stdout).residentTools, TOOLS.length - 1);
+  const withBrowser = run(['budget', '--browse', 'on']);
+  assert.equal(JSON.parse(withBrowser.stdout).residentTools, TOOLS.length);
   const privateNative = run(['config', '--mode', 'native', '--root', root, '--web-private', 'on']);
   assert.equal(privateNative.status, 0, privateNative.stderr);
   assert.match(privateNative.stdout, /webAllowPrivate: true/);
@@ -148,15 +120,11 @@ test('network, browser, desktop and PTC flags round-trip without hidden network 
   assert.equal(privateMcp.status, 0, privateMcp.stderr);
   const privateArgs = JSON.parse(privateMcp.stdout.match(/args: (.+)/)[1]);
   assert.equal(privateArgs[privateArgs.lastIndexOf('--web-private') + 1], 'on');
-  assert.equal(run(['budget', '--web', 'on', '--browse', 'on']).status, 0);
   for (const flag of ['--browse', '--ptc']) {
     const invalid = run(['budget', flag, 'always']);
     assert.equal(invalid.status, 1);
     assert.match(invalid.stderr, /auto\|on\|off/);
   }
-  const invalidWeb = run(['budget', '--web', 'maybe']);
-  assert.equal(invalidWeb.status, 1);
-  assert.match(invalidWeb.stderr, /must be on or off/);
 });
 
 test('CLI supports version and --flag=value forms', () => {

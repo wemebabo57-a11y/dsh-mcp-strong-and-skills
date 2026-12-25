@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundResult, budgetReport, StrongEngine, BASE_TOOLS, TOOLS, toolsForConfig, buildPolicy } from '../src/engine.mjs';
-import { SHELL_TOOL, buildShellPolicy } from '../src/shell-tool.mjs';
-import { DESKTOP_POLICY, DESKTOP_TOOL } from '../src/desktop.mjs';
 import { resolveConfig } from '../src/config.mjs';
 import { snapshotConfig } from '../src/native-config.mjs';
-import { POLICY, SHELL_ROUTE, estimateTokens } from '../src/policy.mjs';
+import { POLICY, estimateTokens } from '../src/policy.mjs';
 import { parseArgs } from '../bin/strong.mjs';
 
 test('bounded canonical results remain valid JSON and disclose truncation', () => {
@@ -22,26 +20,22 @@ test('profiles enforce hard bounds without hidden model calls', () => {
     const report = budgetReport({ profile });
     assert.equal(report.residentTools, TOOLS.length);
     assert.equal(report.residentSkillBodies, 0);
-    assert.ok(report.approximateResidentTokens < 1600);
+    assert.ok(report.approximateResidentTokens < 1200);
   }
   assert.equal(resolveConfig({ profile: undefined }).profile, 'balanced');
-  for (const config of [{ profile: 'missing' }, { profile: null }, { profile: ['lean'] }, { maxSkillLoads: 3 }, { maxFiles: Infinity }, { maxOutputChars: 0 }, { maxFileBytes: 99999999 }, { enhancedThinking: 'false' }, { thinkingLevel: 'unbounded' }, { clarification: 'always' }, { modelPreset: 'deepseek-flash-api' }, { toolSet: 'all' }, { token: 'secret' }, JSON.parse('{"__proto__":{}}')]) {
+  for (const config of [{ profile: 'missing' }, { profile: null }, { profile: ['lean'] }, { maxFiles: Infinity }, { maxOutputChars: 0 }, { maxFileBytes: 99999999 }, { enhancedThinking: 'false' }, { thinkingLevel: 'unbounded' }, { clarification: 'always' }, { modelPreset: 'deepseek-flash-api' }, { toolSet: 'all' }, { token: 'secret' }, JSON.parse('{"__proto__":{}}')]) {
     assert.throws(() => resolveConfig(config));
   }
   assert.ok(new StrongEngine('.') instanceof StrongEngine); // No network or project reads during construction.
 });
 
-test('legacy bashTool migrates to the optional shell while explicit shellTool wins', () => {
-  const config = resolveConfig({ bashTool: true });
-  assert.equal(config.shellTool, true);
-  assert.equal(config.bashTool, undefined);
-  assert.equal(config.toolSet, 'expanded');
-  assert.equal(resolveConfig({ bashTool: true, shellTool: false }).shellTool, false);
-  assert.throws(() => resolveConfig({ bashTool: 'yes' }), /bashTool/);
-  assert.throws(() => resolveConfig({ shellTool: 'yes' }), /shellTool/);
-  assert.throws(() => resolveConfig({ shellBackend: 'fish' }), /shellBackend/);
-  assert.throws(() => resolveConfig({ shellPath: 'x'.repeat(1001) }), /shellPath/);
-  assert.throws(() => resolveConfig({ wslDistro: 'x'.repeat(101) }), /wslDistro/);
+test('retired 0.4.x fields are accepted and ignored', () => {
+  const baseline = resolveConfig();
+  const retired = { weNeedToThinking: true, unlimitedTokens: true, bashTool: true, shellTool: true, shellBackend: 'git-bash', shellPath: 'C:/Git/bin/bash.exe', wslDistro: 'Ubuntu', desktopTool: true, webTool: false, planMode: true, maxSkillLoads: 1 };
+  assert.deepEqual(resolveConfig(retired), baseline);
+  const getter = { get() { assert.fail('Retired settings should not be read'); } };
+  assert.deepEqual(snapshotConfig({ ...retired, shellTool: getter, maxSkillLoads: getter }), baseline);
+  assert.throws(() => resolveConfig({ ...retired, unknown: true }), /Unknown config: unknown/);
 });
 
 test('expanded and compact budgets account for the active policy and schemas', async () => {
@@ -50,63 +44,49 @@ test('expanded and compact budgets account for the active policy and schemas', a
   const compact = budgetReport(compactOptions);
   assert.deepEqual(toolsForConfig(), TOOLS);
   assert.deepEqual(toolsForConfig(compactOptions), BASE_TOOLS);
-  assert.deepEqual(toolsForConfig({ shellTool: true }), [...TOOLS, SHELL_TOOL]);
-  assert.deepEqual(toolsForConfig({ ...compactOptions, shellTool: true }), [...BASE_TOOLS, SHELL_TOOL]);
-  const withShell = budgetReport({ shellTool: true, shellBackend: 'git-bash' });
-  assert.equal(withShell.residentTools, TOOLS.length + 1);
-  assert.match(buildPolicy({ shellTool: true, shellBackend: 'git-bash' }), /strong_shell/);
+  assert.deepEqual(toolsForConfig({ browseTool: 'off' }), TOOLS.filter(tool => tool.name !== 'strong_browse'));
+  assert.deepEqual(toolsForConfig({ browseTool: 'auto' }, { browseAvailable: false }), TOOLS.filter(tool => tool.name !== 'strong_browse'));
+  assert.deepEqual(toolsForConfig({ browseTool: 'on' }, { browseAvailable: false }), TOOLS);
   assert.equal(compact.residentTools, 2);
   assert.equal(compact.policyChars, POLICY.length);
   assert.equal(buildPolicy(compactOptions), POLICY);
   assert.equal(compact.toolSchemaChars, JSON.stringify(BASE_TOOLS).length);
   assert.equal(expanded.toolSchemaChars, JSON.stringify(TOOLS).length);
   assert.ok(compact.approximateResidentTokens < expanded.approximateResidentTokens);
-  assert.ok(expanded.approximateResidentTokens < 1600);
+  assert.ok(expanded.approximateResidentTokens < 1200);
   const compactEngine = new StrongEngine('.', compactOptions);
-  for (const [name, args] of [['strong_code', { action: 'symbols' }], ['strong_review', {}]]) {
-    await assert.rejects(compactEngine.call(name, args), /Unknown tool/);
-  }
+  await assert.rejects(compactEngine.call('strong_review', {}), /Unknown tool/);
+  await assert.rejects(compactEngine.call('strong_browse', { action: 'snapshot' }), /Unknown tool/);
+  await assert.rejects(compactEngine.call('strong_context', { action: 'map' }), /Invalid action/);
 });
 
-test('strong tools are the default route and an enabled shell is routed, not offered', () => {
+test('host tools stay primary and only the plugin tools are routed', () => {
   const base = buildPolicy();
-  // The routing block opens the policy so the preference is read before any other rule.
   assert.ok(base.startsWith(POLICY));
-  assert.ok(POLICY.startsWith('本插件工具优先'));
-  assert.match(POLICY, /定向测试→构建\/类型检查→集成路径/);
-  assert.match(POLICY, /技能先用 strong_skill/);
-  assert.match(POLICY, /仓库上下文用 strong_context/);
-  assert.match(base, /代码用 strong_code\/strong_review/);
-  assert.match(base, /联网用 strong_web/);
-  // Never advertise a tool the active configuration does not register.
-  assert.doesNotMatch(base, /strong_shell/);
-  assert.doesNotMatch(buildPolicy({ toolSet: 'compact' }), /strong_code|strong_review|strong_web|strong_browse|strong_shell/);
-  // An enabled shell is an imperative route, placed before the descriptive block
-  // that explains permissions, and it forbids silently falling back.
-  const shellBlock = buildShellPolicy({ shellBackend: 'git-bash' });
-  const withShell = buildPolicy({ shellTool: true, shellBackend: 'git-bash' });
-  assert.ok(withShell.includes(SHELL_ROUTE));
-  assert.ok(withShell.includes(shellBlock));
-  // The route is read before the descriptive permission block that follows it.
-  assert.ok(withShell.indexOf(SHELL_ROUTE) < withShell.indexOf(shellBlock));
-  assert.match(withShell, /所有 shell 命令.*直接用 strong_shell 执行/);
-  assert.match(withShell, /不要改用宿主原生 bash\/pwsh/);
-  assert.match(withShell, /strong_shell 报错时按提示调整/);
+  assert.ok(POLICY.startsWith('宿主工具优先'));
+  assert.match(POLICY, /命令用 bash\/pwsh/);
+  assert.match(POLICY, /文件用 read\/edit\/glob\/grep/);
+  assert.match(POLICY, /联网用 web_search\/web_fetch/);
+  assert.match(POLICY, /技能用 skill/);
+  assert.match(POLICY, /计划用 \/plan/);
+  assert.match(POLICY, /桌面用 CUA/);
+  assert.match(POLICY, /strong_context/);
+  assert.match(POLICY, /strong_code/);
+  assert.match(base, /差异审查用 strong_review/);
+  assert.match(base, /真实网页用 strong_browse/);
+  assert.doesNotMatch(base, /strong_shell|strong_web|strong_desktop|strong_task|strong_skill|strong_git/);
+  assert.doesNotMatch(buildPolicy({ toolSet: 'compact' }), /strong_review|strong_browse/);
+  assert.doesNotMatch(buildPolicy({ browseTool: 'off' }), /strong_browse/);
+  assert.doesNotMatch(buildPolicy({ browseTool: 'auto' }, { browseAvailable: false }), /strong_browse/);
 });
 
 test('resident policy text stays inside the published token ceiling', () => {
   const expanded = budgetReport();
   assert.ok(expanded.policyChars <= 600, String(expanded.policyChars));
   assert.ok(estimateTokens(buildPolicy()) <= 480, String(estimateTokens(buildPolicy())));
-  // Raised from 1520 in 0.4.5-preview.1: strong_task/strong_git add
-  // three schemas (~280 tokens) that replace hand-rolled shell calls.
-  assert.ok(expanded.approximateResidentTokens <= 1650, String(expanded.approximateResidentTokens));
-  assert.ok(budgetReport({ toolSet: 'compact' }).approximateResidentTokens < 850);
-  const desktop = budgetReport({ desktopTool: true });
-  assert.ok(desktop.policyChars <= 650, String(desktop.policyChars));
-  assert.ok(desktop.approximateResidentTokens < 2250, String(desktop.approximateResidentTokens));
-  const combined = budgetReport({ desktopTool: true, shellTool: true });
-  assert.ok(combined.approximateResidentTokens < 2550, String(combined.approximateResidentTokens));
+  assert.ok(expanded.approximateResidentTokens <= 1200, String(expanded.approximateResidentTokens));
+  assert.ok(budgetReport({ toolSet: 'compact', enhancedThinking: false }).approximateResidentTokens < 650);
+  assert.ok(budgetReport({ browseTool: 'off' }).approximateResidentTokens < 1000);
 });
 
 test('fresh config snapshots update budgets and profile limits without retaining stale defaults', () => {
@@ -122,7 +102,6 @@ test('fresh config snapshots update budgets and profile limits without retaining
   const lean = budgetReport(snapshotConfig(references));
   assert.equal(lean.maxResultChars, 4000);
   assert.equal(lean.maxFiles, 400);
-  assert.equal(lean.maxSkillLoads, 1);
   assert.equal(lean.residentTools, 2);
   assert.equal(lean.enhancedThinking, false);
   assert.ok(lean.approximateResidentTokens < initial.approximateResidentTokens);
@@ -152,38 +131,20 @@ test('CLI rejects missing values and duplicate options', () => {
   assert.throws(() => parseArgs(['serve', '--root', '.', '--root', 'src']));
 });
 
-test('web, browser, desktop and builtin shell are opt-in and independently gated', () => {
+test('browser is the only optional network tool and stays independently gated', () => {
   const names = list => list.map(tool => tool.name);
-  assert.ok(names(TOOLS).includes('strong_web'));
-  assert.ok(names(TOOLS).includes('strong_browse'));
-  assert.equal(names(toolsForConfig({ toolSet: 'compact' })).includes('strong_web'), false);
-  assert.equal(names(toolsForConfig({ toolSet: 'compact', webTool: true })).includes('strong_web'), false);
-  assert.equal(names(toolsForConfig({ webTool: false })).includes('strong_web'), false);
+  assert.deepEqual(names(TOOLS), ['strong_context', 'strong_code', 'strong_review', 'strong_browse']);
+  assert.equal(names(toolsForConfig({ toolSet: 'compact' })).includes('strong_browse'), false);
+  assert.equal(names(toolsForConfig({ toolSet: 'compact', browseTool: 'on' })).includes('strong_browse'), false);
   assert.equal(names(toolsForConfig({ browseTool: 'off' })).includes('strong_browse'), false);
   assert.equal(names(toolsForConfig({ browseTool: 'auto' }, { browseAvailable: false })).includes('strong_browse'), false);
   assert.equal(names(toolsForConfig({ browseTool: 'auto' }, { browseAvailable: true })).includes('strong_browse'), true);
   assert.equal(names(toolsForConfig({ browseTool: 'on' }, { browseAvailable: false })).includes('strong_browse'), true);
-  assert.equal(names(toolsForConfig()).includes('strong_desktop'), false);
-  assert.equal(names(toolsForConfig({ desktopTool: true })).includes('strong_desktop'), true);
-  assert.equal(names(toolsForConfig({ desktopTool: true, toolSet: 'compact' })).includes('strong_desktop'), false);
-  assert.equal(budgetReport({ desktopTool: true }).residentTools, TOOLS.length + 1);
-  const desktopPolicy = buildPolicy({ desktopTool: true, enhancedThinking: false });
-  assert.ok(desktopPolicy.includes('strong_desktop：' + DESKTOP_POLICY));
-  assert.ok(DESKTOP_TOOL.description.includes(DESKTOP_POLICY));
-  assert.match(desktopPolicy, /真实桌面测试默认交用户：只审代码、给复现步骤，不动键鼠/);
-  assert.match(desktopPolicy, /仅当用户明确要求 AI 自测，或说明要睡觉、离开或无人值守时才代测/);
-  assert.match(desktopPolicy, /操作前 screenshot\/windows 定位，每步截图验证/);
-  assert.doesNotMatch(buildPolicy(), /strong_desktop|真实桌面测试/);
-  assert.doesNotMatch(buildPolicy({ desktopTool: true, toolSet: 'compact' }), /strong_desktop|真实桌面测试/);
-  assert.equal(names(toolsForConfig({ webTool: true, browseTool: 'auto', toolSet: 'expanded' })).filter(name => name === 'strong_web' || name === 'strong_browse').length, 2);
-  assert.match(buildPolicy({}), /strong_web/);
+  assert.equal(budgetReport({ browseTool: 'off' }).residentTools, TOOLS.length - 1);
   assert.match(buildPolicy({}), /strong_browse/);
-  assert.doesNotMatch(buildPolicy({ webTool: false, browseTool: 'off' }), /strong_web|strong_browse/);
+  assert.doesNotMatch(buildPolicy({ browseTool: 'off' }), /strong_browse/);
   assert.doesNotMatch(buildPolicy({ browseTool: 'auto' }, { browseAvailable: false }), /strong_browse/);
-  assert.equal(resolveConfig({ shellBackend: 'builtin' }).shellBackend, 'builtin');
   assert.throws(() => resolveConfig({ browseTool: 'always' }), /browseTool/);
   assert.throws(() => resolveConfig({ ptcMode: 'always' }), /ptcMode/);
-  assert.throws(() => resolveConfig({ webTool: 'yes' }), /webTool/);
-  assert.throws(() => resolveConfig({ desktopTool: 'yes' }), /desktopTool/);
   assert.throws(() => resolveConfig({ browserPath: 'x'.repeat(1001) }), /browserPath/);
 });

@@ -1,16 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { StrongEngine, TOOLS, BASE_TOOLS, budgetReport, buildPolicy } from '../src/engine.mjs';
-import { loadSkill, selectSkills, SKILL_CATALOG } from '../src/skills.mjs';
-import { resolveConfig } from '../src/config.mjs';
+import { TOOLS, BASE_TOOLS, budgetReport, buildPolicy } from '../src/engine.mjs';
+import { createSkillProvider, loadSkill, selectSkills, SKILL_CATALOG } from '../src/skills.mjs';
 import { POLICY } from '../src/policy.mjs';
-
-const balanced = resolveConfig();
-const engine = new StrongEngine(process.cwd());
 
 test('catalog and unmatched queries expose metadata without loading skill bodies', async () => {
   for (const args of [{}, { query: '' }, { query: '   ' }, { query: 'aardvark telescope porcelain' }]) {
-    const result = await engine.call('strong_skill', args);
+    const result = await selectSkills(args);
     assert.deepEqual(result.skills, SKILL_CATALOG);
     assert.equal(result.skills.length, SKILL_CATALOG.length);
     for (const skill of result.skills) {
@@ -18,12 +14,12 @@ test('catalog and unmatched queries expose metadata without loading skill bodies
       assert.equal(Object.hasOwn(skill, 'content'), false);
     }
   }
-  assert.equal((await engine.call('strong_skill', { query: 'aardvark telescope porcelain' })).matched, false);
+  assert.equal((await selectSkills({ query: 'aardvark telescope porcelain' })).matched, false);
 });
 
 test('explicit ids load exactly one complete skill and preserve its identity', async () => {
   for (const { id, description } of SKILL_CATALOG) {
-    const result = await engine.call('strong_skill', { id });
+    const result = await selectSkills({ id });
     assert.equal(result.skills.length, 1);
     const [skill] = result.skills;
     assert.equal(skill.id, id);
@@ -69,7 +65,7 @@ const routingCases = [
 test('Chinese and English task queries route to the most relevant skill', async t => {
   for (const [query, expected] of routingCases) {
     await t.test(query, async () => {
-      const result = await engine.call('strong_skill', { query });
+      const result = await selectSkills({ query });
       assert.equal(result.skills.length, 1, 'Default routing loads one body');
       assert.equal(result.skills[0].id, expected);
       assert.ok(result.skills[0].content.length > 80);
@@ -78,49 +74,44 @@ test('Chinese and English task queries route to the most relevant skill', async 
   }
 });
 
-test('ranking selects top skills, balances at two, and defaults lean to one', async () => {
+test('ranking selects top skills and caps at two', async () => {
   const query = 'debug crash error regression testing performance';
-  const result = await engine.call('strong_skill', { query, limit: 2 });
-  assert.deepEqual(result.skills.map(skill => skill.id), ['debug', 'testing']);
-  assert.equal(result.alternatives[0].id, 'performance');
-  assert.equal(Object.hasOwn(result.alternatives[0], 'content'), false);
-  const lean = new StrongEngine(process.cwd(), { profile: 'lean' });
-  const leanResult = await lean.call('strong_skill', { query, limit: 2 });
-  assert.deepEqual(leanResult.skills.map(skill => skill.id), ['debug']);
-  const direct = await selectSkills({ query, limit: 20 }, balanced);
-  assert.equal(direct.skills.length, 2, 'The selector respects the configured body cap');
-  assert.equal(direct.appliedLimit, 2);
-  assert.match(direct.limitReason, /maxSkillLoads is 2; requested 20/);
+  const one = await selectSkills({ query });
+  assert.equal(one.skills.length, 1);
+  assert.equal(one.appliedLimit, 1);
+  assert.equal(Object.hasOwn(one.alternatives[0], 'content'), false);
+  const two = await selectSkills({ query, limit: 2 });
+  assert.equal(two.skills.length, 2);
+  assert.equal(two.appliedLimit, 2);
+  for (const limit of [0, -1, 3, 20, 1.5, '2', null]) {
+    await assert.rejects(selectSkills({ query, limit }), /limit must be an integer from 1 to 2/);
+  }
 });
 
 test('English keywords respect word boundaries and accept simple suffixes', async () => {
   for (const query of ['prefix', 'buildkite', 'authenticationish', 'fixedness', 'testament']) {
-    const result = await engine.call('strong_skill', { query });
+    const result = await selectSkills({ query });
     assert.equal(result.matched, false, query);
     assert.equal(result.skills.every(skill => !Object.hasOwn(skill, 'content')), true);
   }
-  assert.equal((await engine.call('strong_skill', { query: 'fixing crashes' })).skills[0].id, 'debug');
+  assert.equal((await selectSkills({ query: 'fixing crashes' })).skills[0].id, 'debug');
 });
 
-test('engine rejects invalid skill ids, traversal, mixed selectors and invalid limits', async () => {
+test('skill selection rejects invalid ids, traversal, mixed selectors and unknown arguments', async () => {
   for (const id of ['unknown', '../debug', '..\\debug', '../../README.md', '/etc/passwd', 'C:\\secrets', '__proto__']) {
-    await assert.rejects(engine.call('strong_skill', { id }), /Invalid id/);
-  }
-  for (const limit of [0, -1, 9, 1.5, '2', null]) {
-    await assert.rejects(engine.call('strong_skill', { query: 'debug', limit }));
+    await assert.rejects(selectSkills({ id }), /Unknown skill/);
   }
   for (const args of [null, [], 'debug', { id: 4 }, { query: 7 }, { query: 'x'.repeat(501) }, { unknown: true }]) {
-    await assert.rejects(engine.call('strong_skill', args));
+    await assert.rejects(selectSkills(args));
   }
-  await assert.rejects(engine.call('strong_skill', { id: 'debug', query: 'error' }), /id or query/);
-  await assert.rejects(engine.call('invented_tool', {}), /Unknown tool/);
+  await assert.rejects(selectSkills({ id: 'debug', query: 'error' }), /id or query/);
   await assert.rejects(loadSkill('../debug'), /Unknown skill/);
 });
 
 test('raw argument validation rejects keys inherited from Object.prototype', async () => {
   for (const key of ['toString', 'constructor', '__proto__']) {
     const args = JSON.parse(`{"${key}":true}`);
-    await assert.rejects(engine.call('strong_skill', args), /Unknown argument/);
+    await assert.rejects(selectSkills(args), /Unknown argument/);
   }
 });
 
@@ -128,8 +119,28 @@ test('cancelled skill calls never return a successful body', async () => {
   const control = new AbortController();
   const reason = new Error('Skill cancelled');
   control.abort(reason);
-  await assert.rejects(engine.call('strong_skill', { id: 'debug' }, { signal: control.signal }), error => error === reason);
+  await assert.rejects(selectSkills({ id: 'debug' }, {}, control.signal), error => error === reason);
   await assert.rejects(loadSkill('debug', control.signal), error => error === reason);
+});
+
+test('native skill provider exposes all bundled skills with resource metadata', async () => {
+  const provider = createSkillProvider();
+  assert.equal(provider.name, 'strong-skills');
+  const candidates = await provider.list();
+  assert.equal(candidates.length, SKILL_CATALOG.length);
+  for (const candidate of candidates) {
+    assert.equal(candidate.provider, 'strong-skills');
+    assert.equal(candidate.source, 'bundled');
+    assert.equal(candidate.rank, 600);
+    assert.equal(candidate.invocation.modelInvocable, true);
+    assert.equal(candidate.invocation.userInvocable, true);
+    assert.equal(candidate.resourceBase.kind, 'directory');
+    assert.ok(candidate.path.endsWith('SKILL.md'));
+    const loaded = await provider.get(candidate);
+    assert.equal(loaded.name, candidate.name);
+    assert.ok(loaded.content.length > 80);
+    assert.equal(loaded.content.startsWith('---'), false);
+  }
 });
 
 test('resident budget contains only the selected tool schemas and zero complete skill bodies', async () => {
@@ -140,13 +151,11 @@ test('resident budget contains only the selected tool schemas and zero complete 
   assert.equal(budget.policyChars, policy.length);
   assert.equal(budget.toolSchemaChars, JSON.stringify(TOOLS).length);
   assert.ok(budget.toolSchemaChars < 5000, 'Gateway schemas should remain compact');
-  assert.ok(budget.approximateResidentTokens < 1600, 'Resident instructions should not grow into a skill dump');
+  assert.ok(budget.approximateResidentTokens < 1200, 'Resident instructions should not grow into a skill dump');
   const compact = budgetReport({ toolSet: 'compact', enhancedThinking: false });
   assert.equal(compact.residentTools, BASE_TOOLS.length);
   assert.equal(compact.policyChars, POLICY.length);
   assert.equal(compact.toolSchemaChars, JSON.stringify(BASE_TOOLS).length);
-  assert.equal(budget.maxSkillLoads, 2);
-  assert.equal(budgetReport({ profile: 'lean' }).maxSkillLoads, 1);
   for (const { id } of SKILL_CATALOG) {
     const { content } = await loadSkill(id);
     assert.equal(policy.includes(content), false);

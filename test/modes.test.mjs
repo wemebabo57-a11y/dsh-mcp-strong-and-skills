@@ -6,8 +6,8 @@ import { EXTRA_MODES, EXTRA_MODE_KEYS, buildExtendedModePolicy, buildDesignModeP
 import { resolveConfig } from '../src/config.mjs';
 import { estimateTokens } from '../src/policy.mjs';
 
-const enabled = Object.freeze({ expandMode: true, planMode: true, reviewMode: true, exploreMode: true });
-const allModes = ['claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode'];
+const enabled = Object.freeze({ expandMode: true, reviewMode: true, exploreMode: true });
+const allModes = ['claudeMode', 'expandMode', 'reviewMode', 'exploreMode'];
 
 test('extension modes default off and leave the previous policy and tool surfaces unchanged', () => {
   const defaults = resolveConfig();
@@ -15,9 +15,9 @@ test('extension modes default off and leave the previous policy and tool surface
   assert.equal(buildDesignModePolicy(defaults), '');
   assert.equal(buildThinkingModePolicy(defaults, { modelId: 'deepseek-flash' }), '');
   assert.equal(buildExtendedModePolicy(defaults), '');
-  assert.equal(buildPolicy(), buildPolicy({ claudeMode: false, expandMode: false, planMode: false, reviewMode: false, exploreMode: false }));
+  assert.equal(buildPolicy(), buildPolicy({ claudeMode: false, expandMode: false, reviewMode: false, exploreMode: false }));
   assert.deepEqual(toolsForConfig(enabled), toolsForConfig());
-  assert.equal(EXTRA_MODE_KEYS.length, 3);
+  assert.equal(EXTRA_MODE_KEYS.length, 2);
   for (const key of allModes) {
     for (const value of ['true', 1, null, {}]) assert.throws(() => resolveConfig({ [key]: value }), new RegExp(key));
   }
@@ -43,7 +43,7 @@ test('individual extra modes only activate behind the extension master switch', 
   }
 });
 
-test('plan, review and explore modes compose in a stable order and keep Claude modes independent', () => {
+test('review and explore modes compose in a stable order and keep Claude modes independent', () => {
   const state = getModeState({ ...enabled, claudeMode: true }, { modelId: 'glm-5.3' });
   for (const key of EXTRA_MODE_KEYS) assert.equal(state.expand.modes[key].active, true, key);
   const block = buildExtendedModePolicy({ ...enabled, claudeMode: true });
@@ -52,9 +52,9 @@ test('plan, review and explore modes compose in a stable order and keep Claude m
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
   for (const mode of EXTRA_MODES) assert.equal(block.split(mode.policy).length, 2, mode.key);
   const policy = buildPolicy({ ...enabled, claudeMode: true }, { modelId: 'glm-5.3' });
-  assert.match(policy, /计划模式/);
   assert.match(policy, /审查模式/);
   assert.match(policy, /探索模式/);
+  assert.doesNotMatch(policy, /计划模式/);
   assert.match(policy, /界面参考（前端任务）/);
   assert.match(policy, /工作方法：/);
   assert.ok(estimateTokens(block) <= 500);
@@ -64,10 +64,11 @@ test('extension modes survive enhanced thinking off while Claude thinking guidan
   const config = { ...enabled, claudeMode: true, enhancedThinking: false };
   assert.equal(buildEnhancementPolicy(config, { modelId: 'deepseek-flash' }), '');
   assert.equal(buildThinkingModePolicy(config, { modelId: 'deepseek-flash' }), '');
-  assert.ok(buildExtendedModePolicy(config).includes('计划模式'));
+  assert.ok(buildExtendedModePolicy(config).includes('审查模式'));
+  assert.ok(buildExtendedModePolicy(config).includes('探索模式'));
   assert.ok(buildDesignModePolicy(config).includes('界面参考（前端任务）'));
   const policy = buildPolicy(config, { modelId: 'deepseek-flash' });
-  assert.match(policy, /计划模式/);
+  assert.match(policy, /审查模式/);
   assert.match(policy, /界面参考（前端任务）/);
   assert.doesNotMatch(policy, /工作方法：/);
 });
@@ -78,15 +79,14 @@ test('mode composition is stateless and diagnostics distinguish requested from a
   assert.equal(buildPolicy(enabled, { modelId: 'deepseek-flash' }), first);
   const report = budgetReport(enabled, { modelId: 'deepseek-flash' });
   assert.equal(report.modes.expand.active, true);
-  assert.equal(report.modes.expand.modes.planMode.active, true);
   assert.equal(report.modes.expand.modes.reviewMode.active, true);
   assert.equal(report.modes.expand.modes.exploreMode.active, true);
-  assert.equal(budgetReport({ planMode: true }).modes.expand.modes.planMode.active, false);
+  assert.equal(budgetReport({ reviewMode: true }).modes.expand.modes.reviewMode.active, false);
   assert.equal(budgetReport({}).modes.expand.active, false);
   assert.equal(report.nativeReasoning, 'host-controlled');
   assert.equal(report.residentSkillBodies, 0);
   assert.ok(Object.isFrozen(getModeState(enabled, { modelId: 'glm-5.3' }).expand));
-  assert.ok(Object.isFrozen(getModeState(enabled, { modelId: 'glm-5.3' }).expand.modes.planMode));
+  assert.ok(Object.isFrozen(getModeState(enabled, { modelId: 'glm-5.3' }).expand.modes.reviewMode));
   assert.notEqual(first, second);
   assert.match(first, /Flash：/);
   assert.doesNotMatch(second, /Pro：|Flash：/);

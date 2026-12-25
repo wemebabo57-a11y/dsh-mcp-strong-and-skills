@@ -31,7 +31,6 @@ test('profiles resolve to bounded limits and report them without an unlimited es
   assert.equal(lean.maxOutputChars, 4000);
   assert.equal(lean.maxFiles, 400);
   assert.equal(lean.maxFileBytes, 262144);
-  assert.equal(lean.maxSkillLoads, 1);
   assert.equal(toolsForConfig(lean).length, 2);
   const report = budgetReport(lean);
   assert.equal(report.residentTools, 2);
@@ -39,24 +38,23 @@ test('profiles resolve to bounded limits and report them without an unlimited es
   assert.equal(report.maxFiles, 400);
   assert.equal(report.maxFileBytes, 262144);
   assert.equal(budgetReport({ maxFileBytes: 4096 }).maxFileBytes, 4096);
-  assert.equal(report.maxSkillLoads, 1);
   assert.equal(budgetReport({ profile: 'balanced' }).maxResultChars, 6000);
-  for (const invalid of [{ maxSkillLoads: 3 }, { maxSkillLoads: 8 }, { maxFiles: 1 }]) {
+  for (const invalid of [{ maxFiles: 1 }, { maxOutputChars: 1999 }, { maxFileBytes: 1023 }]) {
     assert.throws(() => resolveConfig(invalid), JSON.stringify(invalid));
   }
 });
 
 test('retired profile fields are inert without widening validation for other keys', () => {
   const options = { profile: 'lean', toolSet: 'compact', maxFileBytes: 4096 };
-  const legacy = { ...options, weNeedToThinking: true, unlimitedTokens: true };
+  const legacy = { ...options, weNeedToThinking: true, unlimitedTokens: true, bashTool: true, shellTool: true, shellBackend: 'git-bash', shellPath: 'C:/Git/bin/bash.exe', wslDistro: 'Ubuntu', desktopTool: true, webTool: false, planMode: true, maxSkillLoads: 8 };
   assert.deepEqual(resolveConfig(legacy), resolveConfig(options));
   const retired = { get() { assert.fail('Retired settings should not be read'); } };
-  assert.deepEqual(snapshotConfig({ ...options, weNeedToThinking: retired, unlimitedTokens: retired }), resolveConfig(options));
+  assert.deepEqual(snapshotConfig({ ...options, weNeedToThinking: retired, unlimitedTokens: retired, shellTool: retired, maxSkillLoads: retired }), resolveConfig(options));
   assert.throws(() => resolveConfig({ ...legacy, unknown: true }), /Unknown config: unknown/);
-  assert.throws(() => resolveConfig({ ...legacy, maxSkillLoads: 8 }), /maxSkillLoads/);
+  assert.throws(() => resolveConfig({ ...legacy, maxOutputChars: 1999 }), /maxOutputChars/);
 });
 
-test('workspace reads and searches clip long lines and cap requested limits', async (t) => {
+test('workspace reads clip long lines and checks cap requested limits', async (t) => {
   const longLine = 'A'.repeat(2000) + 'NEEDLE' + 'B'.repeat(2500);
   const lines = Array.from({ length: 250 }, (_, index) => index === 0 ? longLine : 'line ' + String(index + 1).repeat(3));
   const root = await fixture(t, {
@@ -71,12 +69,6 @@ test('workspace reads and searches clip long lines and cap requested limits', as
   const capped = await workspace.run({ action: 'read', path: 'large.txt', limit: 250 });
   assert.equal(capped.lines.length, 200);
   assert.equal(capped.truncated, true);
-  const search = await workspace.run({ action: 'search', query: 'needle' });
-  assert.equal(search.matches.length, 1);
-  assert.ok(search.matches[0].text.length <= 701);
-  assert.equal(search.matches[0].text.startsWith('…'), true);
-  assert.match(search.matches[0].text, /NEEDLE/);
-  assert.equal(search.truncated, true);
   const checks = await workspace.run({ action: 'checks' });
   assert.equal(Object.keys(checks.packages[0].scripts).length, 60);
   assert.equal(checks.truncated, false);
@@ -99,9 +91,9 @@ test('code scans use fixed file, line and item budgets and reject oversized limi
 });
 
 test('engine applies the configured output cap instead of an unlimited bypass', async (t) => {
-  const text = 'Z'.repeat(7000);
-  const root = await fixture(t, { 'huge.txt': text });
-  const engine = await new StrongEngine(root, { maxOutputChars: 2000 }).call('strong_context', { action: 'read', path: 'huge.txt', limit: 1 });
-  assert.equal(engine.lines[0].text.length, 1201);
-  assert.equal(engine.truncated, true);
+  const source = Array.from({ length: 200 }, (_, index) => `export function generated${index}(value) { return value + ${index}; }`).join('\n') + '\n';
+  const root = await fixture(t, { 'src/many.js': source });
+  const result = await new StrongEngine(root, { maxOutputChars: 2000 }).call('strong_code', { action: 'symbols', path: 'src/many.js', limit: 80 });
+  assert.equal(result.truncated, true);
+  assert.ok(JSON.stringify(result).length <= 2000);
 });

@@ -5,11 +5,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { apply, inject, name, Config } from '../src/index.mjs';
 import { StrongEngine, TOOLS, ALL_TOOLS, BASE_TOOLS, buildPolicy } from '../src/engine.mjs';
-import { resolveShell, buildShellPolicy } from '../src/shell-tool.mjs';
-import { POLICY, SHELL_ROUTE } from '../src/policy.mjs';
+import { POLICY } from '../src/policy.mjs';
 import { snapshotConfig } from '../src/native-config.mjs';
 
 function host(ensure = async () => { throw new Error('Unexpected directory lookup'); }, defaultDirectory = process.cwd()) {
+  const sections = [];
+  let registry;
+  let providerFactory;
+  const ctx = {
+    systemPrompt: { section: section => sections.push(section) },
+    tools: { include: source => { registry = source; return () => { registry = undefined; }; } },
+    skills: { registerProvider: create => { providerFactory = create; return () => { providerFactory = undefined; }; } },
+    workingDirectory: { ensure, defaultDirectory },
+    get: () => undefined,
+  };
+  const visibleNames = scope => registry ? registry.getAll(scope).map(tool => tool.name) : [];
+  const getTool = (toolName, scope) => registry?.get(toolName, scope);
+  return { ctx, sections, visibleNames, getTool, provider: () => providerFactory?.() };
+}
+
+function registerHost() {
   const sections = [];
   const registrations = new Map();
   const conditions = new Map();
@@ -21,48 +36,44 @@ function host(ensure = async () => { throw new Error('Unexpected directory looku
       conditions.set(definition.name, options?.when);
       return () => registrations.delete(definition.name);
     } },
-    workingDirectory: { ensure, defaultDirectory },
+    workingDirectory: { ensure: async () => process.cwd(), defaultDirectory: process.cwd() },
+    get: () => undefined,
   };
-  const visibleNames = async () => {
-    const names = [];
-    for (const [tool, condition] of conditions) if (!condition || await condition()) names.push(tool);
-    return names;
-  };
-  return { ctx, sections, registrations, conditions, visibleNames };
+  return { ctx, sections, registrations, conditions };
 }
 
 async function temporaryWorkspace(t, marker) {
-  const temporaryRoot = path.resolve(os.tmpdir());
+  const temporaryRoot = await fs.realpath(os.tmpdir());
   const root = await fs.mkdtemp(path.join(temporaryRoot, 'dsh-strong-native-'));
   t.after(async () => {
     assert.equal(path.dirname(path.resolve(root)), temporaryRoot);
     assert.equal(path.basename(root).startsWith('dsh-strong-native-'), true);
     await fs.rm(root, { recursive: true, force: true });
   });
-  await fs.writeFile(path.join(root, 'marker.txt'), marker, 'utf8');
+  await fs.writeFile(path.join(root, 'sample.mjs'), `export function ${marker}() { return 1; }\n`, 'utf8');
   return root;
 }
 
-test('native plugin registers a dynamic policy and every canonical tool', async () => {
-  const { ctx, sections, registrations, conditions, visibleNames } = host();
+test('native plugin registers a dynamic policy, native skill provider, and included tools', async () => {
+  const { ctx, sections, visibleNames, getTool, provider } = host();
   apply(ctx);
   assert.equal(name, 'strong-skills');
-  assert.deepEqual(inject, ['tools', 'systemPrompt', 'workingDirectory']);
+  assert.deepEqual(inject, ['tools', 'systemPrompt', 'workingDirectory', 'skills']);
   assert.equal(sections.length, 1);
   assert.equal(sections[0].name, 'strong-skills:policy');
   assert.equal(sections[0].order, 650);
   assert.equal(sections[0].interpolate, false);
   assert.equal(typeof sections[0].text, 'function');
   assert.equal(sections[0].text(), buildPolicy());
-  assert.deepEqual([...registrations.keys()], ALL_TOOLS.map(tool => tool.name));
-  assert.deepEqual(await visibleNames(), TOOLS.map(tool => tool.name));
-  for (const tool of BASE_TOOLS) assert.equal(conditions.get(tool.name), undefined);
-  assert.equal(conditions.get('strong_shell')(), false);
-  for (const definition of registrations.values()) {
+  assert.equal(provider().name, 'strong-skills');
+  assert.equal((await provider().list()).length, 14);
+  assert.deepEqual(visibleNames(), ALL_TOOLS.map(tool => tool.name));
+  for (const tool of ALL_TOOLS) {
+    const definition = getTool(tool.name);
     assert.equal(definition.parameters.type, 'object');
     assert.equal(definition.output.schema.type, 'object');
-    assert.equal(definition.isConcurrencySafe({}), !['strong_shell', 'strong_desktop'].includes(definition.name), definition.name);
-    const canonical = { skills: [{ id: 'example', content: '中文\n"quoted"' }], truncated: false };
+    assert.equal(definition.isConcurrencySafe({}), true, tool.name);
+    const canonical = { action: 'checks', truncated: false };
     const rendered = definition.output.render({}, canonical);
     assert.equal(rendered.length, 1);
     assert.equal(rendered[0].type, 'text');
@@ -112,7 +123,7 @@ test('section provider accepts an explicitly supplied model-selection context wi
 });
 
 test('section provider follows saved switches with an explicit model-selection fixture', () => {
-  const state = { claudeMode: false, expandMode: false, planMode: false, enhancedThinking: true };
+  const state = { claudeMode: false, expandMode: false, reviewMode: false, exploreMode: false, enhancedThinking: true };
   const options = Object.fromEntries(Object.keys(state).map(key => [key, { get: () => state[key] }]));
   const { ctx, sections } = host();
   apply(ctx, options);
@@ -122,15 +133,18 @@ test('section provider follows saved switches with an explicit model-selection f
   assert.equal(render({ modelSelection: first }), buildPolicy({}, { selection: first }));
   state.claudeMode = true;
   state.expandMode = true;
-  state.planMode = true;
+  state.reviewMode = true;
+  state.exploreMode = true;
   assert.equal(render({ modelSelection: first }), buildPolicy(state, { selection: first }));
   assert.equal(render({ modelSelection: other }), buildPolicy(state, { selection: other }));
-  assert.match(render({ modelSelection: other }), /计划模式/);
+  assert.match(render({ modelSelection: other }), /审查模式/);
+  assert.match(render({ modelSelection: other }), /探索模式/);
   state.enhancedThinking = false;
-  assert.equal(render({ modelSelection: first }), buildPolicy({ enhancedThinking: false, claudeMode: true, expandMode: true, planMode: true }));
+  assert.equal(render({ modelSelection: first }), buildPolicy({ enhancedThinking: false, claudeMode: true, expandMode: true, reviewMode: true, exploreMode: true }));
   state.claudeMode = false;
   state.expandMode = false;
-  state.planMode = false;
+  state.reviewMode = false;
+  state.exploreMode = false;
   assert.equal(render({ modelSelection: first }), buildPolicy({ enhancedThinking: false }));
   assert.equal(sections.length, 1);
   assert.deepEqual(first, { model: 'gateway/DeepSeek-R1', reasoningEffort: 'low' });
@@ -138,96 +152,64 @@ test('section provider follows saved switches with an explicit model-selection f
 });
 
 test('live compact tools disappear from discovery and reject execution until expanded again', async t => {
-  const root = await temporaryWorkspace(t, 'dynamic tools');
-  await fs.writeFile(path.join(root, 'sample.mjs'), 'export function sample(value) { return value; }\n', 'utf8');
+  const root = await temporaryWorkspace(t, 'dynamicTools');
   let toolSet = 'expanded';
-  const { ctx, registrations, visibleNames } = host(undefined, root);
+  const { ctx, visibleNames, getTool } = host(undefined, root);
   apply(ctx, { toolSet: { get: () => toolSet } });
   const execution = { signal: new AbortController().signal };
-  const code = registrations.get('strong_code');
+  const code = getTool('strong_code');
+  const review = getTool('strong_review');
   const args = { action: 'symbols', path: 'sample.mjs' };
   const first = await code.execute(args, execution);
-  assert.ok(JSON.stringify(first).includes('sample'));
+  assert.ok(JSON.stringify(first).includes('dynamicTools'));
   toolSet = 'compact';
-  assert.deepEqual(await visibleNames(), BASE_TOOLS.map(tool => tool.name));
-  await assert.rejects(code.execute(args, execution), /Unknown tool/);
-  await assert.rejects(registrations.get('strong_review').execute({}, execution), /Unknown tool/);
-  const base = await registrations.get('strong_context').execute({ action: 'read', path: 'marker.txt' }, execution);
-  assert.equal(base.lines[0].text, 'dynamic tools');
+  assert.deepEqual(visibleNames(), BASE_TOOLS.map(tool => tool.name));
+  assert.equal(getTool('strong_review'), undefined);
+  await assert.rejects(review.execute({}, execution), /Unknown tool/);
+  const base = await getTool('strong_context').execute({ action: 'checks' }, execution);
+  assert.equal(base.action, 'checks');
   toolSet = 'expanded';
-  assert.deepEqual(await visibleNames(), TOOLS.map(tool => tool.name));
-  assert.deepEqual(await code.execute(args, execution), first);
+  assert.deepEqual(visibleNames(), TOOLS.map(tool => tool.name));
+  assert.deepEqual(await getTool('strong_code').execute(args, execution), first);
 });
 
-test('live shell setting adds and removes strong_shell without disturbing the tool set', async t => {
-  const root = await temporaryWorkspace(t, 'live shell');
-  const state = { shellTool: false };
-  const { ctx, registrations, visibleNames } = host(undefined, root);
-  apply(ctx, { shellTool: { get: () => state.shellTool }, shellBackend: 'auto' });
-  assert.deepEqual(await visibleNames(), TOOLS.map(tool => tool.name));
-  state.shellTool = true;
-  assert.deepEqual(await visibleNames(), [...TOOLS.map(tool => tool.name), 'strong_shell']);
-  const execution = { signal: new AbortController().signal };
-  let shellAvailable = true;
-  try { await resolveShell({ backend: 'auto' }); } catch { shellAvailable = false; }
-  if (shellAvailable) {
-    const result = await registrations.get('strong_shell').execute({ command: 'printf shell-live' }, execution);
-    assert.equal(result.exitCode, 0);
-    assert.equal(result.stdout, 'shell-live');
-  }
-  state.shellTool = false;
-  await assert.rejects(registrations.get('strong_shell').execute({ command: 'printf no' }, execution), /Unknown tool/);
-});
-
-test('live shell switch turns the policy into an imperative shell route', () => {
-  const state = { shellTool: false };
-  const { ctx, sections } = host();
-  apply(ctx, { shellTool: { get: () => state.shellTool } });
-  const render = sections[0].text;
-  assert.doesNotMatch(render(), /strong_shell/);
-  state.shellTool = true;
-  const routed = render();
-  assert.match(routed, /所有 shell 命令.*直接用 strong_shell 执行/);
-  assert.match(routed, /不要问用户用哪个/);
-  const shellBlock = buildShellPolicy(snapshotConfig({ shellTool: true }));
-  assert.ok(routed.includes(SHELL_ROUTE) && routed.includes(shellBlock));
-  assert.ok(routed.indexOf(SHELL_ROUTE) < routed.indexOf(shellBlock));
-  state.shellTool = false;
-  assert.doesNotMatch(render(), /strong_shell/);
-});
-
-test('live desktop setting adds strong_desktop without exposing it by default', async t => {
-  const root = await temporaryWorkspace(t, 'live desktop');
-  const state = { desktopTool: false };
-  const { ctx, registrations, visibleNames } = host(undefined, root);
-  apply(ctx, { desktopTool: { get: () => state.desktopTool } });
-  assert.deepEqual(await visibleNames(), TOOLS.map(tool => tool.name));
-  state.desktopTool = true;
-  assert.deepEqual(await visibleNames(), [...TOOLS.map(tool => tool.name), 'strong_desktop']);
-  const desktop = registrations.get('strong_desktop');
-  assert.equal(desktop.isConcurrencySafe({}), false);
-  assert.equal(desktop.parameters.properties.action.enum.includes('cursor'), true);
-  assert.equal(desktop.parameters.additionalProperties, false);
-  state.desktopTool = false;
-  await assert.rejects(registrations.get('strong_desktop').execute({ action: 'wait', ms: 1 }, { signal: new AbortController().signal }), /Unknown tool/);
+test('live browser gating follows the route and the browseTool setting', async () => {
+  const state = { browseTool: 'auto' };
+  const { ctx, visibleNames, getTool } = host();
+  ctx.get = key => key === 'llm' ? { resolveModelInfo: async (_provider, model) => ({ inputModalities: model.includes('vision') ? ['text', 'image'] : ['text'] }) } : undefined;
+  apply(ctx, { browseTool: { get: () => state.browseTool } });
+  const textScope = { model: { current: () => ({ provider: 'proxy', model: 'text-only' }) } };
+  const visionScope = { model: { current: () => ({ provider: 'proxy', model: 'vision-model' }) } };
+  assert.ok(visibleNames(textScope).includes('strong_browse'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(visibleNames(textScope).includes('strong_browse'), false);
+  assert.ok(visibleNames(visionScope).includes('strong_browse'));
+  assert.equal(getTool('strong_browse', textScope), undefined);
+  assert.ok(getTool('strong_browse', visionScope));
+  state.browseTool = 'off';
+  assert.equal(visibleNames(visionScope).includes('strong_browse'), false);
+  state.browseTool = 'on';
+  assert.ok(visibleNames(textScope).includes('strong_browse'));
 });
 
 test('extension modes stay live without changing compact tool discovery', async t => {
-  const root = await temporaryWorkspace(t, 'extension native');
-  const state = { expandMode: false, planMode: false };
+  const root = await temporaryWorkspace(t, 'extensionNative');
+  const state = { expandMode: false, reviewMode: false, exploreMode: false };
   const { ctx, sections, visibleNames } = host(undefined, root);
-  apply(ctx, { toolSet: 'compact', expandMode: { get: () => state.expandMode }, planMode: { get: () => state.planMode } });
-  assert.deepEqual(await visibleNames(), BASE_TOOLS.map(tool => tool.name));
-  assert.doesNotMatch(sections[0].text(), /计划模式/);
+  apply(ctx, { toolSet: 'compact', expandMode: { get: () => state.expandMode }, reviewMode: { get: () => state.reviewMode }, exploreMode: { get: () => state.exploreMode } });
+  assert.deepEqual(visibleNames(), BASE_TOOLS.map(tool => tool.name));
+  assert.doesNotMatch(sections[0].text(), /审查模式|探索模式/);
   state.expandMode = true;
-  state.planMode = true;
-  assert.deepEqual(await visibleNames(), BASE_TOOLS.map(tool => tool.name));
-  assert.match(sections[0].text(), /计划模式/);
+  state.reviewMode = true;
+  state.exploreMode = true;
+  assert.deepEqual(visibleNames(), BASE_TOOLS.map(tool => tool.name));
+  assert.match(sections[0].text(), /审查模式/);
+  assert.match(sections[0].text(), /探索模式/);
   state.expandMode = false;
-  assert.doesNotMatch(sections[0].text(), /计划模式/);
+  assert.doesNotMatch(sections[0].text(), /审查模式|探索模式/);
   const schema = TOOLS.find(tool => tool.name === 'strong_context').inputSchema;
   assert.equal(schema.properties.limit.maximum, 200);
-  assert.equal(TOOLS.find(tool => tool.name === 'strong_skill').inputSchema.properties.limit.maximum, 2);
+  assert.equal(TOOLS.some(tool => tool.name === 'strong_skill'), false);
 });
 
 test('native Standard Schema validates defaults and rejects invalid settings', async () => {
@@ -239,80 +221,80 @@ test('native Standard Schema validates defaults and rejects invalid settings', a
   assert.equal(config.enhancedThinking, true);
   assert.equal(config.claudeMode, false);
   assert.equal(config.expandMode, false);
-  assert.equal(config.planMode, false);
   assert.equal(config.reviewMode, false);
   assert.equal(config.exploreMode, false);
   assert.equal(config.thinkingLevel, 'balanced');
   assert.equal(config.clarification, 'more');
   assert.equal(config.modelPreset, 'auto');
   assert.equal(config.toolSet, 'expanded');
-  assert.equal(config.shellTool, false);
-  assert.equal(config.desktopTool, false);
-  assert.equal(config.shellBackend, 'auto');
-  assert.equal(config.shellPath, '');
-  assert.equal(config.wslDistro, '');
-  for (const invalid of [{ expandMode: 'true' }, { planMode: 1 }, { reviewMode: 0 }, { exploreMode: 'false' }, { enhancedThinking: 'false' }, { claudeMode: 'true' }, { thinkingLevel: 'unbounded' }, { toolSet: 'all' }, { modelPreset: 'deepseek-v4.1-flash-api' }, { shellTool: 'true' }, { desktopTool: 'true' }, { shellBackend: 'fish' }, { shellPath: 'x'.repeat(1001) }, { wslDistro: 'x'.repeat(101) }, { maxFiles: 1 }]) {
+  assert.equal(config.browseTool, 'auto');
+  assert.equal(config.ptcMode, 'auto');
+  assert.equal(config.webAllowPrivate, false);
+  assert.equal(config.browserPath, '');
+  const retired = await standard.validate({ shellTool: 'true', desktopTool: 'true', webTool: 'yes', planMode: 1, maxSkillLoads: 8, bashTool: true });
+  assert.equal(retired.issues, undefined);
+  const filtered = snapshotConfig(retired.value);
+  for (const key of ['shellTool', 'desktopTool', 'webTool', 'planMode', 'maxSkillLoads', 'bashTool']) assert.equal(Object.hasOwn(filtered, key), false, key);
+  for (const invalid of [{ expandMode: 'true' }, { reviewMode: 0 }, { exploreMode: 'false' }, { enhancedThinking: 'false' }, { claudeMode: 'true' }, { thinkingLevel: 'unbounded' }, { toolSet: 'all' }, { modelPreset: 'deepseek-v4.1-flash-api' }, { browseTool: 'always' }, { ptcMode: 'always' }, { maxFiles: 1 }, { browserPath: 'x'.repeat(1001) }]) {
     const result = await standard.validate(invalid);
     assert.ok(result.issues?.length, JSON.stringify(invalid));
   }
 });
 
 test('each native call resolves the current caller directory and forwards agent and signal', async t => {
-  const first = await temporaryWorkspace(t, 'first session directory');
-  const second = await temporaryWorkspace(t, 'second session directory');
+  const first = await temporaryWorkspace(t, 'firstMarker');
+  const second = await temporaryWorkspace(t, 'secondMarker');
   const calls = [];
   let currentDirectory = first;
   const agent = { session: { header: { cwd: 'original-project-is-not-current-directory' } } };
   const firstControl = new AbortController();
   const secondControl = new AbortController();
-  const { ctx, registrations } = host(async (receivedAgent, signal) => {
+  const { ctx, getTool } = host(async (receivedAgent, signal) => {
     calls.push({ agent: receivedAgent, signal });
     return currentDirectory;
   });
   apply(ctx);
-  const tool = registrations.get('strong_context');
-  const firstResult = await tool.execute({ action: 'read', path: 'marker.txt' }, { agent, signal: firstControl.signal });
+  const tool = getTool('strong_code');
+  const firstResult = await tool.execute({ action: 'symbols', path: 'sample.mjs' }, { agent, signal: firstControl.signal });
   currentDirectory = second;
-  const secondResult = await tool.execute({ action: 'read', path: 'marker.txt' }, { agent, signal: secondControl.signal });
-  assert.equal(firstResult.lines[0].text, 'first session directory');
-  assert.equal(secondResult.lines[0].text, 'second session directory');
+  const secondResult = await tool.execute({ action: 'symbols', path: 'sample.mjs' }, { agent, signal: secondControl.signal });
+  assert.ok(JSON.stringify(firstResult).includes('firstMarker'));
+  assert.ok(JSON.stringify(secondResult).includes('secondMarker'));
   assert.deepEqual(calls, [{ agent, signal: firstControl.signal }, { agent, signal: secondControl.signal }]);
   assert.equal(Object.hasOwn(firstResult, 'content'), false, 'Execute returns JSON, not an MCP envelope');
 });
 
 test('calls without an agent use the configured default directory', async t => {
-  const root = await temporaryWorkspace(t, 'deployment default');
-  const { ctx, registrations } = host(undefined, root);
+  const root = await temporaryWorkspace(t, 'defaultMarker');
+  const { ctx, getTool } = host(undefined, root);
   apply(ctx);
-  const result = await registrations.get('strong_context').execute(
-    { action: 'read', path: 'marker.txt' }, { signal: new AbortController().signal },
-  );
-  assert.equal(result.lines[0].text, 'deployment default');
+  const result = await getTool('strong_code').execute({ action: 'symbols', path: 'sample.mjs' }, { signal: new AbortController().signal });
+  assert.ok(JSON.stringify(result).includes('defaultMarker'));
 });
 
 test('native gateway validates model arguments instead of trusting raw tool schemas', async t => {
-  const root = await temporaryWorkspace(t, 'safe');
-  const { ctx, registrations } = host(async () => root);
+  const root = await temporaryWorkspace(t, 'safeMarker');
+  const { ctx, getTool } = host(async () => root);
   apply(ctx);
   const execution = { agent: {}, signal: new AbortController().signal };
-  const context = registrations.get('strong_context');
-  const skill = registrations.get('strong_skill');
-  for (const args of [null, [], {}, { action: 'shell' }, { action: 'read', path: 17 }, { action: 'read', path: 'marker.txt', unknown: true }]) {
+  const context = getTool('strong_context');
+  const code = getTool('strong_code');
+  for (const args of [null, [], {}, { action: 'map' }, { action: 'read', path: 'sample.mjs' }, { action: 'checks', unknown: true }]) {
     await assert.rejects(context.execute(args, execution));
   }
-  await assert.rejects(skill.execute({ id: '../debug' }, execution), /Invalid id/);
-  await assert.rejects(skill.execute({ id: 'debug', query: 'error' }, execution), /id or query/);
+  await assert.rejects(code.execute({ action: 'symbols', limit: 501 }, execution));
+  await assert.rejects(code.execute({ action: 'diagnostics' }, execution));
 });
 
 test('pre-cancelled calls do not resolve directories or start work', async () => {
   let lookups = 0;
-  const { ctx, registrations } = host(async () => { lookups++; return process.cwd(); });
+  const { ctx, getTool } = host(async () => { lookups++; return process.cwd(); });
   apply(ctx);
   const control = new AbortController();
   const reason = new Error('Cancelled before dispatch');
   control.abort(reason);
   await assert.rejects(
-    registrations.get('strong_skill').execute({ id: 'debug' }, { agent: {}, signal: control.signal }),
+    getTool('strong_code').execute({ action: 'symbols' }, { agent: {}, signal: control.signal }),
     error => error === reason,
   );
   assert.equal(lookups, 0);
@@ -324,14 +306,14 @@ test('cancellation propagates to a pending directory resolution', async () => {
   const control = new AbortController();
   const agent = {};
   const reason = new Error('Cancelled while resolving caller');
-  const { ctx, registrations } = host((receivedAgent, signal) => {
+  const { ctx, getTool } = host((receivedAgent, signal) => {
     assert.equal(receivedAgent, agent);
     assert.equal(signal, control.signal);
     entered();
     return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   });
   apply(ctx);
-  const pending = registrations.get('strong_skill').execute({ id: 'debug' }, { agent, signal: control.signal });
+  const pending = getTool('strong_code').execute({ action: 'symbols' }, { agent, signal: control.signal });
   await enteredPromise;
   control.abort(reason);
   await assert.rejects(pending, error => error === reason);
@@ -339,21 +321,33 @@ test('cancellation propagates to a pending directory resolution', async () => {
 
 test('directory provider failures propagate instead of falling back to the host cwd', async () => {
   const failure = new Error('Session workspace is unavailable');
-  const { ctx, registrations } = host(async () => { throw failure; });
+  const { ctx, getTool } = host(async () => { throw failure; });
   apply(ctx);
   await assert.rejects(
-    registrations.get('strong_skill').execute({ id: 'debug' }, { agent: {}, signal: new AbortController().signal }),
+    getTool('strong_code').execute({ action: 'symbols' }, { agent: {}, signal: new AbortController().signal }),
     error => error === failure,
   );
 });
 
-test('invalid native configuration fails before contributing prompts or tools', () => {
-  for (const options of [null, [], { profile: 'unlimited' }, { maxSkillLoads: 3 }, { unknown: true }, { enhancedThinking: { get: () => 'false' } }, { toolSet: { get: () => 'all' } }]) {
-    const { ctx, sections, registrations } = host();
+test('invalid native configuration fails before contributing prompts, tools, or skills', () => {
+  for (const options of [null, [], { profile: 'unlimited' }, { unknown: true }, { enhancedThinking: { get: () => 'false' } }, { toolSet: { get: () => 'all' } }]) {
+    const { ctx, sections, visibleNames, provider } = host();
     assert.throws(() => apply(ctx, options));
     assert.equal(sections.length, 0);
-    assert.equal(registrations.size, 0);
+    assert.deepEqual(visibleNames(), []);
+    assert.equal(provider(), undefined);
   }
+});
+
+test('older hosts without include() fall back to register() with live predicates', async () => {
+  const { ctx, sections, registrations, conditions } = registerHost();
+  apply(ctx, { toolSet: 'compact' });
+  assert.equal(sections.length, 1);
+  assert.deepEqual([...registrations.keys()], ALL_TOOLS.map(tool => tool.name));
+  assert.equal(conditions.get('strong_context'), undefined);
+  assert.equal(conditions.get('strong_code'), undefined);
+  assert.equal(conditions.get('strong_review')(), false);
+  assert.equal(await conditions.get('strong_browse')(), false);
 });
 
 test('screenshot attachment stays pure JSON while rendering an image block', async t => {
@@ -361,24 +355,22 @@ test('screenshot attachment stays pure JSON while rendering an image block', asy
   const png = path.join(root, 'shot.png');
   await fs.writeFile(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
   const original = StrongEngine.prototype.call;
-  StrongEngine.prototype.call = async (name) => ({
+  StrongEngine.prototype.call = async () => ({
     action: 'screenshot', url: 'https://example.com/', title: 'Example',
-    screenshot: { path: png, mediaType: 'image/png', width: 1, height: 1, fullPage: false,
-      ...(name === 'strong_desktop' ? { x: -1280, y: 0 } : {}) }, note: 'saved',
+    screenshot: { path: png, mediaType: 'image/png', width: 1, height: 1, fullPage: false }, note: 'saved',
   });
   t.after(() => { StrongEngine.prototype.call = original; });
-  const { ctx, registrations } = host(undefined, root);
+  const { ctx, getTool } = host(undefined, root);
   ctx.get = key => {
-    if (key === 'llm') return { resolveModelInfo: async () => ({ inputModalities: ['image'] }) };
+    if (key === 'llm') return { resolveModelInfo: async (_provider, model) => ({ inputModalities: model.includes('vision') ? ['text', 'image'] : ['text'] }) };
     if (key === 'attachments') return { saveImage: async () => ({ id: 'image-1' }) };
     return undefined;
   };
   apply(ctx);
   const execution = { signal: new AbortController().signal, modelSelection: { provider: 'test-vision', model: 'vision' } };
-  const tool = registrations.get('strong_browse');
+  const tool = getTool('strong_browse');
   const value = await tool.execute({ action: 'screenshot' }, execution);
   assert.equal(value.image.attached, true);
-  assert.equal(Object.hasOwn(value.image, 'x'), false);
   assert.equal(Object.hasOwn(value, 'screenshot'), false);
   assert.equal(Object.hasOwn(value, '_imageBlocks'), false);
   for (const key of Object.getOwnPropertyNames(value)) {
@@ -391,11 +383,7 @@ test('screenshot attachment stays pure JSON while rendering an image block', asy
   assert.deepEqual(JSON.parse(rendered[0].text), value);
   assert.deepEqual(rendered[1], { type: 'image', attachment: { id: 'image-1' } });
 
-  const desktop = registrations.get('strong_desktop');
-  const desktopValue = await desktop.execute({ action: 'screenshot', hwnd: 42 }, execution);
-  assert.deepEqual(desktopValue.image, { path: png, width: 1, height: 1, attached: true, x: -1280, y: 0 });
-  assert.deepEqual(JSON.parse(desktop.output.render({}, desktopValue)[0].text).image, desktopValue.image);
-  const textOnly = await desktop.execute({ action: 'screenshot', hwnd: 42 }, { signal: execution.signal });
-  assert.deepEqual(textOnly.image, { ...desktopValue.image, attached: false });
-  assert.equal(desktop.output.render({}, textOnly).length, 1);
+  const textOnly = await tool.execute({ action: 'screenshot' }, { signal: execution.signal, modelSelection: { provider: 'test-text', model: 'text-only' } });
+  assert.equal(textOnly.image.attached, false);
+  assert.equal(tool.output.render({}, textOnly).length, 1);
 });

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { WorkspaceError } from './workspace.mjs';
-import { assertPublicUrl } from './web-tools.mjs';
+import { assertPublicUrl } from './net-policy.mjs';
 
 const IDLE_MS = 3 * 60 * 1000;
 const NAV_TIMEOUT = 20000;
@@ -15,7 +15,7 @@ const VIEWPORT = { width: 1280, height: 900 };
 
 export const BROWSE_TOOL = Object.freeze({
   name: 'strong_browse',
-  description: '无窗口浏览器：真实鼠标键盘、截图与 DOM；只取文本用 strong_web。',
+  description: '无窗口浏览器：真实鼠标键盘、截图与 DOM；只取文本用宿主 web_fetch。',
   inputSchema: {
     type: 'object',
     properties: {
@@ -290,7 +290,7 @@ function pageTarget(list) {
 
 // Every HTTP(S) request the browser makes — navigation, redirect, subresource,
 // fetch() from page scripts — is paused here and checked against the same
-// public-address policy as strong_web. Without this, open() bypassed SSRF
+// public-address policy as the host web tools. Without this, open() bypassed SSRF
 // protection entirely and a public page could still reach metadata endpoints.
 async function guardBrowserRequest(cdp, params, session, sessionId = null) {
   const requestId = params?.requestId;

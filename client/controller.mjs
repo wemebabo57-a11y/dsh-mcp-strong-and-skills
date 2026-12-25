@@ -4,12 +4,10 @@ export const SETTINGS_ENTRY = 'strong-skills';
 export const SETTINGS_PACKAGE = 'dsh-strong-skills';
 export const SETTINGS_FIELDS = Object.freeze([
   'enhancedThinking', 'thinkingLevel', 'clarification', 'modelPreset', 'toolSet',
-  'webTool', 'webAllowPrivate', 'browseTool', 'desktopTool', 'ptcMode', 'browserPath',
-  'claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode',
-  'shellTool', 'shellBackend', 'shellPath', 'wslDistro',
+  'webAllowPrivate', 'browseTool', 'ptcMode', 'browserPath',
+  'claudeMode', 'expandMode', 'reviewMode', 'exploreMode',
   'profile', 'allowBrandColors', 'brandIntent', 'maxOutputChars', 'maxFiles',
-  'maxFileBytes', 'maxSkillLoads',
-  'knowledgeConfig',
+  'maxFileBytes', 'knowledgeConfig',
 ]);
 
 /**
@@ -21,40 +19,41 @@ export const SETTINGS_FIELDS = Object.freeze([
 export const RESET_FIELDS = Object.freeze(SETTINGS_FIELDS.filter(field => field !== 'knowledgeConfig'));
 
 /**
- * Legacy 0.4.x profiles persist 'bashTool'. Unsetting only 'shellTool' would
- * let the migration in resolveConfig revive the shell from that alias, so an
- * inherited reset clears both.
+ * Retired 0.4.x fields remain in the native schema so old profiles load, but
+ * resetting inherited settings clears them too instead of leaving stale values
+ * behind forever.
  */
-export const RESET_ALIASES = Object.freeze(['bashTool']);
+export const RESET_ALIASES = Object.freeze([
+  'weNeedToThinking', 'unlimitedTokens', 'bashTool', 'shellTool', 'shellBackend',
+  'shellPath', 'wslDistro', 'desktopTool', 'webTool', 'planMode', 'maxSkillLoads',
+]);
 
 const CHOICES = Object.freeze({
   thinkingLevel: ['balanced', 'deep'],
   clarification: ['auto', 'more', 'few'],
   modelPreset: ['auto', 'deepseek-v4-pro', 'deepseek-v4.1-flash-1017', 'generic'],
   toolSet: ['compact', 'expanded'],
-  shellBackend: ['auto', 'git-bash', 'wsl', 'bash', 'pwsh', 'cmd', 'builtin'],
   browseTool: ['auto', 'on', 'off'],
   ptcMode: ['auto', 'on', 'off'],
   profile: ['lean', 'balanced', 'thorough'],
 });
 
 export const LIMITS = Object.freeze({
-  maxOutputChars: [2000, 20000], maxFiles: [20, 5000],
-  maxFileBytes: [1024, 262144], maxSkillLoads: [1, 2],
+  maxOutputChars: [2000, 20000], maxFiles: [20, 5000], maxFileBytes: [1024, 262144],
 });
 
 const PROFILE_LIMITS = Object.freeze({
-  lean: { maxOutputChars: 4000, maxFiles: 400, maxSkillLoads: 1 },
-  balanced: { maxOutputChars: 6000, maxFiles: 800, maxSkillLoads: 2 },
-  thorough: { maxOutputChars: 12000, maxFiles: 2000, maxSkillLoads: 2 },
+  lean: { maxOutputChars: 4000, maxFiles: 400 },
+  balanced: { maxOutputChars: 6000, maxFiles: 800 },
+  thorough: { maxOutputChars: 12000, maxFiles: 2000 },
 });
 
 /** Config's optional limit overrides inherit their runtime defaults from the selected profile. */
 function displaySettings(value) {
   if (value === undefined) return undefined;
-  const defaults = { ...PROFILE_LIMITS[value.profile ?? 'balanced'], maxFileBytes: 262144, claudeMode: false, expandMode: false, planMode: false, reviewMode: false, exploreMode: false, knowledgeConfig: '', shellTool: false, shellBackend: 'auto', shellPath: '', wslDistro: '', webTool: true, webAllowPrivate: false, browseTool: 'auto', desktopTool: false, ptcMode: 'auto', browserPath: '' };
-  if (value.shellTool === undefined && value.bashTool === true) defaults.shellTool = true;
-  const resolved = { ...value };
+  const defaults = { ...PROFILE_LIMITS[value.profile ?? 'balanced'], maxFileBytes: 262144, claudeMode: false, expandMode: false, reviewMode: false, exploreMode: false, knowledgeConfig: '', webAllowPrivate: false, browseTool: 'auto', ptcMode: 'auto', browserPath: '' };
+  const resolved = {};
+  for (const field of SETTINGS_FIELDS) if (value[field] !== undefined) resolved[field] = value[field];
   for (const [field, fallback] of Object.entries(defaults)) {
     if (resolved[field] === undefined) resolved[field] = fallback;
   }
@@ -71,16 +70,12 @@ function knowledgeProblem(value) {
 
 export function validateSetting(field, value) {
   if (!SETTINGS_FIELDS.includes(field)) throw new TypeError('Unknown setting: ' + field);
-  if (['enhancedThinking', 'allowBrandColors', 'claudeMode', 'expandMode', 'planMode', 'reviewMode', 'exploreMode', 'shellTool', 'webTool', 'webAllowPrivate', 'desktopTool'].includes(field)) {
+  if (['enhancedThinking', 'allowBrandColors', 'claudeMode', 'expandMode', 'reviewMode', 'exploreMode', 'webAllowPrivate'].includes(field)) {
     if (typeof value !== 'boolean') throw new TypeError(field + ' must be boolean');
   } else if (field === 'knowledgeConfig') {
     parseKnowledgeConfig(value);
   } else if (field === 'brandIntent') {
     if (typeof value !== 'string' || value.length > 200) throw new TypeError('Brand intent must be at most 200 characters');
-  } else if (field === 'shellPath') {
-    if (typeof value !== 'string' || value.length > 1000 || /[\0\r\n]/.test(value)) throw new TypeError('Shell path must be a single-line string up to 1000 characters');
-  } else if (field === 'wslDistro') {
-    if (typeof value !== 'string' || value.length > 100 || /[\0\r\n]/.test(value)) throw new TypeError('WSL distro must be a single-line string up to 100 characters');
   } else if (field === 'browserPath') {
     if (typeof value !== 'string' || value.length > 1000 || /[\0\r\n]/.test(value)) throw new TypeError('Browser path must be a single-line string up to 1000 characters');
   } else if (Object.hasOwn(CHOICES, field)) {
