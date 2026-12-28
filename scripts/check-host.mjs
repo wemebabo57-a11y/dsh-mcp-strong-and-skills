@@ -13,6 +13,7 @@ import { ALL_TOOLS, BASE_TOOLS, buildPolicy } from '../src/engine.mjs';
 import { createConfigSchema, snapshotConfig } from '../src/native-config.mjs';
 import { POLICY_SECTION } from '../src/native-policy.mjs';
 import { SKILL_CATALOG } from '../src/skills.mjs';
+import { runBrowseTool, setClosedRootForTest, setPendingSessionForTest } from '../src/browse.mjs';
 
 const args = process.argv.slice(2);
 if (args.length !== 2 || args[0] !== '--runtime') throw new Error('Usage: node scripts/check-host.mjs --runtime <isolated DSH installation directory>');
@@ -179,4 +180,22 @@ checks.push('included tools execute through the real registry');
 for (const entry of [text, vision, deepseekAgent, other]) entry.scope.dispose();
 await fs.rm(rootA, { recursive: true, force: true });
 await fs.rm(rootB, { recursive: true, force: true });
+
+// Plugin unload joins the owner fiber's async teardown and cleans pending browser launches.
+let releasePending;
+const pending = new Promise((resolve, reject) => { releasePending = () => reject(new Error('launch cancelled')); });
+const cleanupPending = setPendingSessionForTest('host-plugin-dispose', pending);
+let unloaded = false;
+const unloading = ctx.fiber.dispose().finally(() => { unloaded = true; });
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(unloaded, false);
+releasePending();
+await unloading;
+await assert.rejects(
+  () => runBrowseTool({ action: 'snapshot' }, { root: 'host-plugin-dispose' }),
+  error => error.code === 'BROWSER_NOT_OPEN',
+);
+cleanupPending();
+setClosedRootForTest('host-plugin-dispose', false);
+checks.push('real plugin unload awaits pending browser cleanup and blocks the late session');
 console.log(JSON.stringify({ hostVersion: require('@deepseek-ai/dsh-agent/package.json').version, checks, inferenceRequests: 0 }, null, 2));

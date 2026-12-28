@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -44,6 +44,7 @@ export const BROWSE_TOOL = Object.freeze({
 const sessions = new Map();
 const pendingSessions = new Map();
 const children = new Set();
+let lifecycleEpoch = 0;
 // Roots closed by an explicit close action; actions on them must fail instead
 // of silently relaunching a blank session. open is exempt: reopening a URL is
 // the documented recovery path, so it clears the marker instead of failing.
@@ -53,6 +54,14 @@ const closedRoots = new Set();
 export function setClosedRootForTest(key, closed = true) {
   if (closed) closedRoots.add(key);
   else closedRoots.delete(key);
+}
+
+// Test seam for the launch/close lifecycle; production callers use sessionFor.
+export function setPendingSessionForTest(key, promise) {
+  pendingSessions.set(key, promise);
+  return () => {
+    if (pendingSessions.get(key) === promise) pendingSessions.delete(key);
+  };
 }
 
 function browserCandidates() {
@@ -87,6 +96,21 @@ export function findBrowser() {
 
 function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function removeProfile(profile) {
+  return fs.rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }).catch(() => {});
+}
+
+function killBrowserProcess(child) {
+  if (!child || !Number.isInteger(child.pid)) return;
+  if (process.platform === 'win32') {
+    const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+    spawnSync(path.join(systemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore', windowsHide: true, timeout: 5000,
+    });
+  }
+  try { child.kill('SIGKILL'); } catch {}
 }
 
 function abortReason(signal) {
@@ -275,10 +299,10 @@ async function launch(executable, { proxyPort = 0 } = {}) {
     });
     return { child, profile, port, wsUrl };
   } catch (error) {
-    try { child.kill('SIGKILL'); } catch {}
+    killBrowserProcess(child);
     children.delete(child);
     await delay(80);
-    await fs.rm(profile, { recursive: true, force: true }).catch(() => {});
+    await removeProfile(profile);
     throw error;
   }
 }
@@ -351,6 +375,14 @@ function pinOptions(pinned) {
 }
 
 async function startPolicyProxy(session) {
+  let closed = false;
+  const connections = new Set();
+  const upstreams = new Set();
+  const track = (set, socket) => {
+    set.add(socket);
+    socket.once('close', () => set.delete(socket));
+    return socket;
+  };
   const deny = (socket, code = 403) => {
     try { socket.end('HTTP/1.1 ' + code + ' Blocked\r\nConnection: close\r\n\r\n'); } catch { /* already gone */ }
   };
@@ -363,8 +395,9 @@ async function startPolicyProxy(session) {
       let pinned = null;
       try { pinned = await assertAllowedTarget(url, session.allowPrivate); }
       catch { res.writeHead(403); res.end('blocked'); return; }
+      if (closed) { res.destroy(); return; }
       const transport = url.protocol === 'https:' ? https : http;
-      const upstream = transport.request({
+      const upstream = track(upstreams, transport.request({
         protocol: url.protocol,
         hostname: url.hostname.replace(/^\[|\]$/g, ''),
         port: url.port || undefined,
@@ -375,11 +408,12 @@ async function startPolicyProxy(session) {
       }, response => {
         res.writeHead(response.statusCode ?? 502, response.headers);
         response.pipe(res);
-      });
+      }));
       upstream.on('error', () => { try { res.writeHead(502); res.end('upstream error'); } catch { /* headers sent */ } });
       req.pipe(upstream);
     })();
   });
+  server.on('connection', socket => track(connections, socket));
   server.on('connect', (req, socket) => {
     void (async () => {
       socket.on('error', () => {});
@@ -390,7 +424,8 @@ async function startPolicyProxy(session) {
         const url = new URL('https://' + (target.host.includes(':') ? '[' + target.host + ']' : target.host) + ':' + target.port + '/');
         pinned = await assertAllowedTarget(url, session.allowPrivate);
       } catch { deny(socket); return; }
-      const upstream = net.connect({ host: target.host, port: target.port, ...pinOptions(pinned) });
+      if (closed) { deny(socket); return; }
+      const upstream = track(upstreams, net.connect({ host: target.host, port: target.port, ...pinOptions(pinned) }));
       upstream.on('error', () => deny(socket, 502));
       upstream.on('connect', () => {
         try { socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); } catch { /* gone */ }
@@ -410,7 +445,8 @@ async function startPolicyProxy(session) {
       let pinned = null;
       try { pinned = await assertAllowedTarget(new URL('http:' + url.host + url.pathname + url.search), session.allowPrivate); }
       catch { deny(socket); return; }
-      const upstream = net.connect({ host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80), ...pinOptions(pinned) });
+      if (closed) { deny(socket); return; }
+      const upstream = track(upstreams, net.connect({ host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80), ...pinOptions(pinned) }));
       upstream.on('error', () => deny(socket, 502));
       upstream.on('connect', () => {
         const headers = Object.entries(req.headers).map(([key, value]) => key + ': ' + value).join('\r\n');
@@ -424,7 +460,17 @@ async function startPolicyProxy(session) {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  return { port: server.address().port, close: () => { try { server.close(); } catch { /* already closed */ } } };
+  return {
+    port: server.address().port,
+    close: () => {
+      if (closed) return;
+      closed = true;
+      try { server.close(); } catch { /* already closed */ }
+      server.closeAllConnections?.();
+      for (const upstream of upstreams) upstream.destroy();
+      for (const socket of connections) socket.destroy();
+    },
+  };
 }
 
 // A popup (target=_blank) or an out-of-process iframe runs in its own CDP
@@ -460,11 +506,15 @@ async function browserGuard(port, session) {
   return browser;
 }
 
-async function startSession(executable, options = {}) {
+async function startSession(executable, options = {}, cancelled = () => false) {
   // The proxy outlives no session: it is created first so the browser starts
   // pointed at it, and is closed with the session (or on a failed start).
   const policy = { allowPrivate: options.webAllowPrivate === true };
   const proxy = await startPolicyProxy(policy);
+  if (cancelled()) {
+    proxy.close();
+    throw new WorkspaceError('BROWSER_CLOSED', '浏览器会话已在启动期间关闭。');
+  }
   let launched;
   try {
     launched = await launch(executable, { proxyPort: proxy.port });
@@ -473,13 +523,19 @@ async function startSession(executable, options = {}) {
     throw error;
   }
   try {
+    if (cancelled()) throw new WorkspaceError('BROWSER_CLOSED', '浏览器会话已在启动期间关闭。');
     let target = pageTarget(await fetchJson('http://127.0.0.1:' + launched.port + '/json/list'));
     if (!target) {
       await delay(200);
       target = pageTarget(await fetchJson('http://127.0.0.1:' + launched.port + '/json/list'));
     }
     if (!target) throw new WorkspaceError('BROWSER_LAUNCH_FAILED', '浏览器没有可用页面。');
+    if (cancelled()) throw new WorkspaceError('BROWSER_CLOSED', '浏览器会话已在启动期间关闭。');
     const cdp = await Cdp.connect(target.webSocketDebuggerUrl);
+    if (cancelled()) {
+      cdp.close();
+      throw new WorkspaceError('BROWSER_CLOSED', '浏览器会话已在启动期间关闭。');
+    }
     await cdp.send('Page.enable').catch(() => {});
     await cdp.send('Runtime.enable').catch(() => {});
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: VIEWPORT.width, height: VIEWPORT.height, deviceScaleFactor: 1, mobile: false }).catch(() => {});
@@ -494,9 +550,9 @@ async function startSession(executable, options = {}) {
     return session;
   } catch (error) {
     proxy.close();
-    try { launched.child.kill('SIGKILL'); } catch {}
+    killBrowserProcess(launched.child);
     children.delete(launched.child);
-    await fs.rm(launched.profile, { recursive: true, force: true }).catch(() => {});
+    await removeProfile(launched.profile);
     throw error;
   }
 }
@@ -508,10 +564,10 @@ async function closeSession(session) {
     session.guard?.close();
     session.proxy?.close();
     session.cdp.close();
-    try { session.child.kill('SIGKILL'); } catch {}
+    killBrowserProcess(session.child);
     children.delete(session.child);
     await delay(80);
-    await fs.rm(session.profile, { recursive: true, force: true }).catch(() => {});
+    await removeProfile(session.profile);
   })();
   return session.closing;
 }
@@ -532,11 +588,22 @@ async function sessionFor(root, options) {
   }
   if (existing) sessions.delete(root);
   const pending = pendingSessions.get(root);
-  if (pending) return pending;
+  if (pending) {
+    const session = await pending;
+    if (closedRoots.has(root)) {
+      await closeSession(session).catch(() => {});
+      throw new WorkspaceError('BROWSER_CLOSED', '浏览器会话已在启动期间关闭。');
+    }
+    return session;
+  }
   const promise = (async () => {
     const executable = options.browserPath || findBrowser();
     if (!executable) throw new WorkspaceError('BROWSER_NOT_FOUND', '没有找到 Chrome、Edge 或 Brave。请安装其中之一，或在设置里填写浏览器路径。');
-    const session = await startSession(executable, options);
+    const session = await startSession(executable, options, () => closedRoots.has(root));
+    if (closedRoots.has(root)) {
+      await closeSession(session).catch(() => {});
+      throw new WorkspaceError('BROWSER_CLOSED', '浏览器会话已在启动期间关闭。');
+    }
     session.timer = setInterval(() => {
       if (session.pending > 0 || Date.now() - session.lastUsed < IDLE_MS) return;
       clearInterval(session.timer);
@@ -869,6 +936,7 @@ async function runAction(session, args, signal) {
 
 export async function runBrowseTool(args = {}, { root = '', config = {}, signal } = {}) {
   signal?.throwIfAborted();
+  const epoch = lifecycleEpoch;
   const action = args.action;
   if (!action) throw new WorkspaceError('INVALID_ARGUMENTS', '需要 action。');
   // Without a selector or text the element lookup matches the first candidate,
@@ -911,6 +979,7 @@ export async function runBrowseTool(args = {}, { root = '', config = {}, signal 
     try { parsed = new URL(url); }
     catch { throw new WorkspaceError('INVALID_ARGUMENTS', 'open 的网址无法解析：' + clip(url, 200)); }
     await assertPublicUrl(parsed, config?.webAllowPrivate === true);
+    if (epoch !== lifecycleEpoch) throw new WorkspaceError('BROWSER_CLOSED', '浏览器会话已全局关闭。');
     // An explicit close must be undoable by reopening the URL.
     closedRoots.delete(key);
   } else if (closedRoots.has(key)) {
@@ -940,14 +1009,18 @@ export async function runBrowseTool(args = {}, { root = '', config = {}, signal 
 }
 
 export async function closeAllBrowsers() {
+  lifecycleEpoch += 1;
+  const pending = [...pendingSessions.entries()];
+  for (const [key] of pending) closedRoots.add(key);
+  await Promise.allSettled(pending.map(([, promise]) => promise));
   for (const [key, session] of sessions) {
     sessions.delete(key);
     closedRoots.add(key);
     clearInterval(session.timer);
-    await closeSession(session).catch(() => {});
+    await closeQueued(session).catch(() => {});
   }
 }
 
 process.once('exit', () => {
-  for (const child of children) { try { child.kill('SIGKILL'); } catch {} }
+  for (const child of children) killBrowserProcess(child);
 });

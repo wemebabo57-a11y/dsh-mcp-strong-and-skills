@@ -18,9 +18,9 @@ On-demand skills. Bounded by default. Deeper when you ask.
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 0.3.0-rc.5 的编码增强插件。**宿主工具优先**：命令用 `bash`/`pwsh`，文件用 `read`/`edit`/`glob`/`grep`，联网用 `web_search`/`web_fetch`，任务清单用 `todo_write`，技能用原生 `skill`，计划用 `/plan`，桌面用 CUA。本插件只补充宿主没有的独特能力：项目上下文与知识库（`strong_context`）、代码定位（`strong_code`）、差异审查建议（`strong_review`），以及可选的无头浏览器（`strong_browse`）。
 
-**0.5.0-preview.2 是一次面向 DSH 0.3.0 的收敛：** 移除 DSH 已内置或重复的功能——`strong_task`、`strong_web`、`strong_shell`（含内置 Bash、沙箱包装与原生 shell 接管）、`strong_desktop`、`strong_skill`、`strong_git`、`strong_context` 的 `map`/`search`/`read`/`diff` 以及 `planMode`。14 个技能迁移为原生 `skill` provider（`strong-skills`，rank 600），不再占用工具入口；旧 profile 中的 `shellTool`、`shellBackend`、`shellPath`、`wslDistro`、`desktopTool`、`webTool`、`planMode`、`maxSkillLoads`、`bashTool`、`weNeedToThinking`、`unlimitedTokens` 仍被接受但忽略，重置设置时会一并清理。
+**0.5.0 正式版完成面向 DSH 0.3.0 的收敛：** 移除 DSH 已内置或重复的功能——`strong_task`、`strong_web`、`strong_shell`（含内置 Bash、沙箱包装与原生 shell 接管）、`strong_desktop`、`strong_skill`、`strong_git`、`strong_context` 的 `map`/`search`/`read`/`diff` 以及 `planMode`。14 个技能迁移为原生 `skill` provider（`strong-skills`，rank 600），不再占用工具入口；旧 profile 中的 `shellTool`、`shellBackend`、`shellPath`、`wslDistro`、`desktopTool`、`webTool`、`planMode`、`maxSkillLoads`、`bashTool`、`weNeedToThinking`、`unlimitedTokens` 仍被接受但忽略，重置设置时会一并清理。正式版另修复浏览器 pending launch 的全局关闭竞态与设置 reset 的跨字段写入竞态。
 
-**0.5.0-preview.2 验证：** `node --test` **215 项全部通过**；`node scripts/check.mjs`、`node scripts/build-ui.mjs --check` 通过；`node scripts/check-host.mjs --runtime <DSH 0.3.0-rc.5>` 通过 15 项真实宿主契约检查（原生技能目录、动态工具包含、模型路由、项目卡片与最终提示词）。未调用模型，未做真实浏览器或桌面验收。详见[0.5.0-preview.2 发行说明](docs/releases/0.5.0-preview.2.md)与[兼容性记录](docs/compatibility.md)。
+**0.5.0 验证：** `node --test` **219 项全部通过**；`node scripts/check.mjs`、`node scripts/build-ui.mjs --check` 通过；`node scripts/check-host.mjs --runtime <DSH 0.3.0-rc.5>` 通过 16 项真实宿主契约检查（原生技能目录、动态工具包含、模型路由、项目卡片、最终提示词与插件卸载清理）。Windows 真实 Edge 连续三次生命周期验证通过。未调用模型，未做真实桌面验收，未在 macOS/Linux 或 Chrome/Brave 上复验。详见[0.5.0 正式版发行说明](docs/releases/0.5.0.md)与[兼容性记录](docs/compatibility.md)。
 
 ## 快速开始
 
@@ -48,7 +48,7 @@ dsh --profile web
 需要固定版本时，可在仓库来源后追加发布标签或提交 SHA：
 
 ```sh
-dsh plugin --profile web add github:wemebabo57-a11y/dsh-mcp-strong-and-skills#0.5.0-preview.2
+dsh plugin --profile web add github:wemebabo57-a11y/dsh-mcp-strong-and-skills#0.5.0
 ```
 
 卸载时使用包名，然后重启对应 profile：

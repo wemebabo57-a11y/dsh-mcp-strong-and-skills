@@ -101,8 +101,9 @@ function rejection(cause) {
  */
 export function createSettingsController(form) {
   const listeners = new Set();
-  /** One write chain per field: a second save waits for the first instead of racing it. */
-  const chains = new Map();
+  /** All writes share one queue so reset is atomic across fields. */
+  const writeQueue = [];
+  let writeRunning = false;
   let disposed = false;
   let pending = 0;
   let notice = '';
@@ -126,33 +127,33 @@ export function createSettingsController(form) {
   publish();
   const unsubscribe = form.subscribe(publish);
 
-  function track(field, promise) {
-    const settled = promise.then(() => {}, () => {});
-    chains.set(field, settled);
-    settled.then(() => { if (chains.get(field) === settled) chains.delete(field); });
-  }
-
   /**
    * The first write starts immediately so the surface shows its pending state
-   * synchronously; later writes to the same field queue behind the previous one
-   * and only then read the Host value.
+   * synchronously; every later write, including reset, queues behind all earlier
+   * fields and only then reads or mutates the Host value.
    */
-  function enqueue(field, operation) {
-    const start = () => (disposed ? Promise.resolve(false) : operation());
-    if (!chains.has(field)) {
-      let result;
-      try { result = start(); }
-      catch (cause) { result = Promise.reject(cause); }
-      const promise = Promise.resolve(result);
-      track(field, promise);
-      return promise;
-    }
-    const promise = chains.get(field).then(start, start);
-    track(field, promise);
+  function drainWrites() {
+    if (writeRunning || writeQueue.length === 0) return;
+    writeRunning = true;
+    const { operation, resolve, reject } = writeQueue.shift();
+    let result;
+    try { result = disposed ? false : operation(); }
+    catch (cause) { result = Promise.reject(cause); }
+    Promise.resolve(result).then(resolve, reject).finally(() => {
+      writeRunning = false;
+      drainWrites();
+    });
+  }
+
+  function enqueue(operation) {
+    const promise = new Promise((resolve, reject) => {
+      writeQueue.push({ operation, resolve, reject });
+      drainWrites();
+    });
     return promise;
   }
 
-  async function runWrite(field, operation) {
+  async function runWrite(operation) {
     if (disposed) return false;
     const host = form.getSnapshot();
     if (host.status !== 'ready' || host.writable !== true) return false;
@@ -161,7 +162,7 @@ export function createSettingsController(form) {
     error = '';
     publish();
     try {
-      const accepted = field === null ? await operation() : await enqueue(field, operation);
+      const accepted = await enqueue(operation);
       if (!disposed) {
         if (accepted) notice = 'saved';
         else error = 'refused';
@@ -194,12 +195,12 @@ export function createSettingsController(form) {
         publish();
         return false;
       }
-      return runWrite(field, () => form.set(field, value));
+      return runWrite(() => form.set(field, value));
     },
     /**
      * Read-modify-write for values that are documents rather than scalars.
-     * The updater runs inside the field's queue against the Host's current
-     * value, so two surfaces editing project cards cannot overwrite each other.
+     * The updater runs inside the global queue against the Host's current value,
+     * so two surfaces editing project cards cannot overwrite each other.
      */
     async update(field, updater) {
       if (disposed) return false;
@@ -215,7 +216,7 @@ export function createSettingsController(form) {
         publish();
         return false;
       }
-      return runWrite(field, () => {
+      return runWrite(() => {
         const current = form.getSnapshot().value?.[field];
         let next;
         try { next = updater(current); }
@@ -230,10 +231,7 @@ export function createSettingsController(form) {
         ...RESET_FIELDS.map(field => ({ op: 'unset', path: [field] })),
         ...RESET_ALIASES.map(field => ({ op: 'unset', path: [field] })),
       ];
-      return runWrite(null, async () => {
-        await Promise.all([...chains.values()]);
-        return form.mutate(operations);
-      });
+      return runWrite(() => form.mutate(operations));
     },
     /** Surfaces keep a little presentation state of their own; let them ask for a repaint. */
     refresh() {
@@ -244,7 +242,6 @@ export function createSettingsController(form) {
       disposed = true;
       unsubscribe();
       listeners.clear();
-      chains.clear();
     },
   };
 }

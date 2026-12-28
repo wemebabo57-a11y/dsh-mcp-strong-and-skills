@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { BROWSE_TOOL, findBrowser, parseKey, runBrowseTool, selectorExpression, setClosedRootForTest } from '../src/browse.mjs';
+import { BROWSE_TOOL, closeAllBrowsers, findBrowser, parseKey, runBrowseTool, selectorExpression, setClosedRootForTest, setPendingSessionForTest } from '../src/browse.mjs';
 
 test('strong_browse schema stays compact and action-oriented', () => {
   assert.equal(BROWSE_TOOL.name, 'strong_browse');
@@ -94,3 +94,20 @@ test('open reports an unparseable http(s) url as INVALID_ARGUMENTS', async () =>
   }
 });
 
+test('global browser close waits for pending launches and blocks the late session', async () => {
+  let release;
+  const pending = new Promise((resolve, reject) => { release = () => reject(new Error('launch cancelled')); });
+  const cleanup = setPendingSessionForTest('pending-close-root', pending);
+  try {
+    let finished = false;
+    const closing = closeAllBrowsers().finally(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    release();
+    await closing;
+    await assert.rejects(() => runBrowseTool({ action: 'snapshot' }, { root: 'pending-close-root' }), error => error.code === 'BROWSER_NOT_OPEN');
+  } finally {
+    cleanup();
+    setClosedRootForTest('pending-close-root', false);
+  }
+});

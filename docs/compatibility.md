@@ -1,10 +1,10 @@
 # DeepSeek Harness compatibility
 
-Initial contract review on 2026-10-24; updated for 0.5.0-preview.2 on 2026-12-25 against real DSH 0.3.0-rc.5 components. Earlier entries record the 0.2.1-rc.3/rc.5 and 0.4.x contracts and are retained as history.
+Initial contract review on 2026-10-24; updated for 0.5.0 on 2026-12-28 against real DSH 0.3.0-rc.5 components. Earlier entries record the 0.2.1-rc.3/rc.5 and 0.4.x contracts and are retained as history.
 
-## 0.5.0-preview.2 DSH 0.3.0 convergence — 2026-12-25
+## 0.5.0 DSH 0.3.0 convergence — 2026-12-28
 
-Version 0.5.0-preview.2 targets **DSH 0.3.0-rc.5** (`engines.dsh: ">=0.3.0-rc.5 <0.4.0"`). It removes features that DSH 0.3.0 now provides natively and migrates the bundled skills to the native skill registry.
+Version 0.5.0 targets **DSH 0.3.0-rc.5** (`engines.dsh: ">=0.3.0-rc.5 <0.4.0"`). It removes features that DSH 0.3.0 now provides natively and migrates the bundled skills to the native skill registry. It also closes the browser pending-launch lifecycle race and the cross-field settings reset race found in the preview review, and wires browser cleanup into native plugin fiber unload and MCP transport close.
 
 **Removed duplicate surfaces.** `strong_task`, `strong_web`, `strong_shell` (including the built-in Bash interpreter, sandbox wrapper, native shell adoption hook and `shell/` modules), `strong_desktop`, `strong_skill`, `strong_git`, the `map`/`search`/`read`/`diff` actions of `strong_context`, and `planMode` are removed. Host tools stay primary: `bash`/`pwsh`, `read`/`edit`/`glob`/`grep`, `web_search`/`web_fetch`, `todo_write`, `skill`, `/plan` and CUA. The plugin now adds only `strong_context` (`checks`/`style`/`knowledge`/`project`), `strong_code` (`symbols`/`imports`/`diagnostics`), `strong_review` (diff risk/test/check suggestions) and optional `strong_browse` (headless browser with SSRF protection). The workspace module keeps internal `map`/`search`/`read`/`diff` capabilities because the knowledge library and code tools use them; they are no longer exposed through `strong_context`'s schema.
 
@@ -22,7 +22,7 @@ Version 0.5.0-preview.2 targets **DSH 0.3.0-rc.5** (`engines.dsh: ">=0.3.0-rc.5 
 
 **Budgets.** Resident estimates: default **1,061** tokens (4 entries), browser off **804** (3), compact with enhanced thinking off **495** (2), Claude mode **1,186**, review+explore **1,266**, Flash **1,115**, Pro **1,114**, compact + enhanced thinking off + extension modes **700**. The `check.mjs` gates are default ≤1,200, compact ≤650, browser-off ≤1,000.
 
-**Verification.** `node --test` passes **215 tests**; `node scripts/check.mjs` and `node scripts/build-ui.mjs --check` pass; `node scripts/check-host.mjs --runtime <isolated DSH 0.3.0-rc.5>` passes **15 checks** covering schema migration, native skill listing/loading, live tool inclusion, browser route gating, model selection, live mode switches, project-card isolation, complete-prompt precedence and real tool execution. No model inference, real browser session or real desktop acceptance was performed.
+**Verification.** `node --test` passes **219 tests**, including pending browser close, cross-field reset, plugin fiber disposal and MCP transport-close regressions; `node scripts/check.mjs` and `node scripts/build-ui.mjs --check` pass; `node scripts/check-host.mjs --runtime <isolated DSH 0.3.0-rc.5>` passes **16 checks** covering schema migration, native skill listing/loading, live tool inclusion, browser route gating, model selection, live mode switches, project-card isolation, complete-prompt precedence, real tool execution and real fiber unload waiting for pending browser cleanup. On Windows, real Edge passed three consecutive lifecycle checks (open/snapshot, global close during launch, late open rejection, post-close action rejection, no leftover temporary profiles and natural Node exit). No model inference or real desktop acceptance was performed; macOS/Linux and Chrome/Brave were not exercised.
 
 ## 0.4.5 descriptor semantics and boundary closure — 2026-12-06
 

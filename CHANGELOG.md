@@ -1,5 +1,16 @@
 # 更新记录
 
+## 0.5.0 — 2026-12-28（正式版：DSH 0.3.0 收敛与并发边界收口）
+
+包版本：`0.5.0`。本版以 `0.5.0-preview.2` 的 DSH 0.3.0 收敛为基线，完成正式版发布前的生命周期与设置并发修复；目标宿主仍为 **DSH 0.3.0-rc.5**（`engines.dsh: ">=0.3.0-rc.5 <0.4.0"`）。
+
+- **浏览器生命周期（P1）**：`closeAllBrowsers()` 现在先标记并等待所有正在启动的会话，再按队列关闭已建立会话；启动完成后若根会话已关闭，会立即清理浏览器、代理和临时 profile 并拒绝 late session。全局关闭也会拦截 URL 校验期间才开始的 `open()`。策略代理关闭时会主动销毁浏览器连接和上游请求/隧道 socket，Windows 使用进程树终止，临时 profile 删除使用有界重试，避免退出后残留浏览器或阻塞 Node 自然退出。
+- **统一生命周期清理（P1）**：原生插件通过 owner fiber 的 `ctx.effect` 注册异步卸载，等待 `closeAllBrowsers()` 完成；MCP 传输关闭会中止活跃请求并等待同一全局浏览器清理，且 `close()` 幂等。
+- **设置写入并发（P1）**：设置 `set`、`update` 与 `reset` 统一进入一个 FIFO 写队列。恢复继承设置会排在所有已提交写入之后，不会再被另一个字段的旧写入覆盖；界面销毁后已排队 Promise 会结算为 `false`，不会永久挂起。
+- **回归覆盖**：新增 pending browser launch + global close、跨字段 reset barrier、dispose queued write、原生插件卸载清理与 MCP 传输关闭清理用例；同步重建 `client/client.js`。
+- **继承 preview.2 的破坏性变更**：重复的宿主工具能力继续交还 DSH，14 个技能使用原生 `skill` provider；详见 [0.5.0 正式版发行说明](docs/releases/0.5.0.md)。
+- **验证**：`node --test` **219 项全部通过**；`node scripts/check.mjs`、`node scripts/build-ui.mjs --check` 通过；`node scripts/check-host.mjs --runtime <DSH 0.3.0-rc.5>` 通过 **16 项**真实宿主契约检查（含真实 fiber 卸载等待 pending 浏览器清理）。Windows 真实 Edge 连续三次验证正常打开/快照、启动中全局关闭、late open 拒绝、关闭后快照拒绝、无残留临时 profile 及 Node 自然退出全部通过。未调用模型，未做真实桌面验收，未在 macOS/Linux 或 Chrome/Brave 上复验。
+
 ## 0.5.0-preview.2 — 2026-12-25（DSH 0.3.0 收敛：宿主工具优先 + 原生技能）
 
 包版本：`0.5.0-preview.2`。目标宿主升级为 **DSH 0.3.0-rc.5**（`engines.dsh: ">=0.3.0-rc.5 <0.4.0"`）。本版移除 DSH 已内置或重复的功能，把 14 个技能迁移到原生 `skill` 体系，并保留本插件独有的项目上下文、代码定位、差异审查与无头浏览器能力。

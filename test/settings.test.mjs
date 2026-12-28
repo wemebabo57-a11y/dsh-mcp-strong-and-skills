@@ -147,14 +147,48 @@ test('disposing a surface unsubscribes immediately and suppresses in-flight UI n
   controller.store.subscribe(() => { notifications += 1; });
   const write = controller.set('toolSet', 'compact');
   assert.equal(notifications, 1);
+  const queued = controller.set('thinkingLevel', 'deep');
+  assert.equal(notifications, 2);
   controller.dispose();
   controller.dispose();
   assert.equal(f.listeners.size, 0);
   finish(true);
   await write;
+  assert.equal(await queued, false);
   f.form.publish({ value: { ...defaults(), toolSet: 'compact' } });
-  assert.equal(notifications, 1);
+  assert.equal(notifications, 2);
   assert.equal(await controller.set('enhancedThinking', false), false);
+});
+
+test('reset waits behind writes to every field and cannot be followed by a stale commit', async () => {
+  const f = fixture();
+  const events = [];
+  let releaseThinking;
+  f.form.set = async (field, value) => {
+    events.push('set-start:' + field);
+    if (field === 'thinkingLevel') await new Promise(resolve => { releaseThinking = resolve; });
+    f.form.publish({ value: { ...f.form.getSnapshot().value, [field]: value } });
+    events.push('set-commit:' + field);
+    return true;
+  };
+  f.form.mutate = async operations => {
+    events.push('reset-mutate');
+    f.form.publish({ value: defaults(), revision: f.form.getSnapshot().revision + 1 });
+    return true;
+  };
+  const controller = createSettingsController(f.form);
+  const first = controller.set('thinkingLevel', 'deep');
+  const second = controller.set('toolSet', 'compact');
+  const reset = controller.reset();
+  await tick();
+  assert.deepEqual(events, ['set-start:thinkingLevel']);
+  releaseThinking();
+  assert.equal(await first, true);
+  assert.equal(await second, true);
+  assert.equal(await reset, true);
+  assert.deepEqual(events, ['set-start:thinkingLevel', 'set-commit:thinkingLevel', 'set-start:toolSet', 'set-commit:toolSet', 'reset-mutate']);
+  assert.equal(controller.store.getSnapshot().value.toolSet, 'expanded');
+  controller.dispose();
 });
 
 const h = (type, props, ...children) => typeof type === 'function' ? type(props ?? {}) : ({ type, props: props ?? {}, children: children.flat().filter(child => child !== null && child !== undefined) });

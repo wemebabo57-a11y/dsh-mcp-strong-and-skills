@@ -7,8 +7,11 @@ import packageInfo from '../package.json' with { type: 'json' };
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { TOOLS } from '../src/engine.mjs';
 import { SKILL_CATALOG } from '../src/skills.mjs';
+import { startMcp } from '../src/mcp.mjs';
+import { runBrowseTool, setClosedRootForTest, setPendingSessionForTest } from '../src/browse.mjs';
 
 const executable = fileURLToPath(new URL('../bin/strong.mjs', import.meta.url));
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -183,4 +186,30 @@ test('stdio handles UTF-8 split between chunks, malformed JSON, oversized frames
   c.child.stdin.write('x'.repeat(1024 * 1024 + 1) + '\n');
   await c.request(6, 'ping');
   assert.ok(c.all.some(message => message.error?.message === 'Message exceeds 1 MiB'));
+});
+
+test('MCP transport close disposes pending browser launches', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const server = startMcp({ root, input, output });
+  let release;
+  const pending = new Promise((resolve, reject) => { release = () => reject(new Error('launch cancelled')); });
+  const cleanup = setPendingSessionForTest('mcp-transport-close-root', pending);
+  try {
+    let finished = false;
+    const firstClose = server.close();
+    const closing = firstClose.finally(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    assert.equal(server.close(), firstClose);
+    release();
+    await closing;
+    await assert.rejects(
+      () => runBrowseTool({ action: 'snapshot' }, { root: 'mcp-transport-close-root' }),
+      error => error.code === 'BROWSER_NOT_OPEN',
+    );
+  } finally {
+    cleanup();
+    setClosedRootForTest('mcp-transport-close-root', false);
+  }
 });

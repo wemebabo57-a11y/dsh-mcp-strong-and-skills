@@ -4,6 +4,7 @@ import packageInfo from '../package.json' with { type: 'json' };
 import { parseKnowledgeConfig, librariesForRoot } from './knowledge-config.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { readFile, stat } from 'node:fs/promises';
+import { closeAllBrowsers } from './browse.mjs';
 
 // A small, dependency-free stdio implementation of the negotiated MCP subset.
 // No HTTP listener, sampling, prompts, or subscriptions. The server exposes the
@@ -45,6 +46,7 @@ export function startMcp({ root, config = {}, input = process.stdin, output = pr
   let dropping = false;
   const decoder = new StringDecoder('utf8');
   let closed = false;
+  let closing;
 
   const send = message => { if (!closed) output.write(JSON.stringify(message) + '\n'); };
   const error = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
@@ -143,11 +145,14 @@ export function startMcp({ root, config = {}, input = process.stdin, output = pr
     }
   }
   function close() {
+    if (closed) return closing;
     closed = true;
     for (const controller of active.values()) controller.abort(new Error('Transport closed'));
     input.off('data', onData);
     input.off('end', close);
     input.off('error', close);
+    closing = closeAllBrowsers();
+    return closing;
   }
   input.on('data', onData);
   input.once('end', close);

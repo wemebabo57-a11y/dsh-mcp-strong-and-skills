@@ -1,6 +1,6 @@
 {
   "name": "dsh-strong-skills",
-  "version": "0.5.0-preview.2",
+  "version": "0.5.0",
   "description": "Coding skills, project context, code navigation, and review tools for DeepSeek Harness, with a built-in stdio MCP server.",
   "repository": {
     "type": "git",

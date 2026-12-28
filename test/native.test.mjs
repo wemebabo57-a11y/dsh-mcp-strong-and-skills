@@ -7,21 +7,25 @@ import { apply, inject, name, Config } from '../src/index.mjs';
 import { StrongEngine, TOOLS, ALL_TOOLS, BASE_TOOLS, buildPolicy } from '../src/engine.mjs';
 import { POLICY } from '../src/policy.mjs';
 import { snapshotConfig } from '../src/native-config.mjs';
+import { runBrowseTool, setClosedRootForTest, setPendingSessionForTest } from '../src/browse.mjs';
 
 function host(ensure = async () => { throw new Error('Unexpected directory lookup'); }, defaultDirectory = process.cwd()) {
   const sections = [];
   let registry;
   let providerFactory;
+  const effects = [];
   const ctx = {
     systemPrompt: { section: section => sections.push(section) },
     tools: { include: source => { registry = source; return () => { registry = undefined; }; } },
     skills: { registerProvider: create => { providerFactory = create; return () => { providerFactory = undefined; }; } },
     workingDirectory: { ensure, defaultDirectory },
     get: () => undefined,
+    effect(start) { effects.push(start()); },
   };
   const visibleNames = scope => registry ? registry.getAll(scope).map(tool => tool.name) : [];
   const getTool = (toolName, scope) => registry?.get(toolName, scope);
-  return { ctx, sections, visibleNames, getTool, provider: () => providerFactory?.() };
+  const dispose = async () => { for (const cleanup of effects.reverse()) await cleanup?.(); };
+  return { ctx, sections, visibleNames, getTool, provider: () => providerFactory?.(), dispose };
 }
 
 function registerHost() {
@@ -79,6 +83,26 @@ test('native plugin registers a dynamic policy, native skill provider, and inclu
     assert.equal(rendered[0].type, 'text');
     assert.deepEqual(JSON.parse(rendered[0].text), canonical);
     assert.equal(Object.hasOwn(canonical, 'content'), false, 'Rendering must not mutate the canonical value');
+  }
+});
+
+test('native plugin disposal waits for pending browser launches and blocks the late session', async () => {
+  const { ctx, dispose } = host();
+  apply(ctx);
+  let release;
+  const pending = new Promise((resolve, reject) => { release = () => reject(new Error('launch cancelled')); });
+  const cleanup = setPendingSessionForTest('native-plugin-dispose-root', pending);
+  try {
+    let finished = false;
+    const closing = dispose().finally(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    release();
+    await closing;
+    await assert.rejects(() => runBrowseTool({ action: 'snapshot' }, { root: 'native-plugin-dispose-root' }), error => error.code === 'BROWSER_NOT_OPEN');
+  } finally {
+    cleanup();
+    setClosedRootForTest('native-plugin-dispose-root', false);
   }
 });
 

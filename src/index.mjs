@@ -6,6 +6,7 @@ import { registerSettingsHost } from './settings-host.mjs';
 import { installNativePolicy } from './native-policy.mjs';
 import { portableSchema } from './schema-portable.mjs';
 import { createSkillProvider } from './skills.mjs';
+import { closeAllBrowsers } from './browse.mjs';
 
 export const name = 'strong-skills';
 export const inject = ['tools', 'systemPrompt', 'workingDirectory', 'skills'];
@@ -144,6 +145,9 @@ function registrationOptions(ctx, tool, currentConfig) {
 export function apply(ctx, options = {}) {
   snapshotConfig(options); // Fail invalid composition before contributing anything.
   const currentConfig = () => snapshotConfig(options);
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => closeAllBrowsers(), 'strong-skills: browser lifecycle');
+  }
   registerSettingsHost(ctx);
   installNativePolicy(ctx, currentConfig, { browseAvailable: selection => {
     const config = currentConfig();
